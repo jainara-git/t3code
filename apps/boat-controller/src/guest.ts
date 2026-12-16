@@ -12,11 +12,36 @@ const SETTLED = new Set(["idle", "completed", "interrupted", "failed", "cancelle
 const WAIT_BUDGET_MS = 45_000;
 const WAIT_POLL_MS = 2_000;
 const MESSAGE_MAX = 120_000;
+const COMMAND_ATTEMPTS = 4;
+// Boat rejected the command before it ran. The other 409s can mean it did run.
+const NOT_ACCEPTED = new Set([
+  "machine_not_running",
+  "sandbox_not_ready",
+  "sandbox_starting",
+  "sandbox_restoring",
+  "sandbox_resuming",
+  "sandbox_stopping",
+]);
+const RETRY_NOT_ACCEPTED = new Set([
+  "sandbox_starting",
+  "sandbox_restoring",
+  "sandbox_resuming",
+  "sandbox_stopping",
+]);
+
+// oxlint-disable-next-line effecttsgo/extends-native-error -- The controller retries only a command Boat says it did not run.
+export class CommandNotAccepted extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CommandNotAccepted";
+  }
+}
 
 export interface GuestOptions {
   readonly fetch?: typeof fetch;
   readonly waitTimeoutMs?: number;
   readonly pollIntervalMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
 }
 
 export interface Guest {
@@ -181,6 +206,14 @@ function failureMessage(status: number, value: unknown): string {
   return `Boat command failed (${status})`;
 }
 
+function failureCode(value: unknown): string | undefined {
+  if (!isRecord(value)) return undefined;
+  if (typeof value.code === "string") return value.code;
+  return isRecord(value.error) && typeof value.error.code === "string"
+    ? value.error.code
+    : undefined;
+}
+
 export function createGuest(apiKey: string, options: GuestOptions = {}): Guest {
   if (apiKey.trim() === "" || apiKey !== apiKey.trim() || /[\r\n\0]/.test(apiKey)) {
     throw new Error("Invalid Boat API key");
@@ -188,6 +221,7 @@ export function createGuest(apiKey: string, options: GuestOptions = {}): Guest {
   const fetchImpl = options.fetch ?? fetch;
   const waitTimeoutMs = options.waitTimeoutMs ?? WAIT_BUDGET_MS;
   const pollIntervalMs = options.pollIntervalMs ?? WAIT_POLL_MS;
+  const sleep = options.sleep ?? ((ms: number) => Effect.runPromise(Effect.sleep(Math.max(ms, 1))));
 
   async function exec(
     sandboxId: string,
@@ -196,32 +230,44 @@ export function createGuest(apiKey: string, options: GuestOptions = {}): Guest {
     stdin?: string,
   ): Promise<Finished> {
     assertSandbox(sandboxId);
-    const response = await fetchImpl(`${COMMANDS}/${sandboxId}/commands`, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        accept: "application/json",
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        command,
-        timeoutSeconds,
-        ...(stdin === undefined ? {} : { stdin }),
-      }),
-      signal: AbortSignal.timeout((timeoutSeconds + 15) * 1000),
-    }).catch((cause: unknown) => {
-      throw new Error("Boat command request failed", { cause });
+    const body = JSON.stringify({
+      command,
+      timeoutSeconds,
+      ...(stdin === undefined ? {} : { stdin }),
     });
-    const raw = await response.text();
-    let payload: unknown;
-    try {
-      payload = raw === "" ? undefined : JSON.parse(raw);
-    } catch {
-      throw new Error(`Boat command failed (${response.status})`);
+    for (let attempt = 1; attempt <= COMMAND_ATTEMPTS; attempt++) {
+      const response = await fetchImpl(`${COMMANDS}/${sandboxId}/commands`, {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          accept: "application/json",
+          authorization: `Bearer ${apiKey}`,
+          "content-type": "application/json",
+        },
+        body,
+        signal: AbortSignal.timeout((timeoutSeconds + 15) * 1000),
+      }).catch((cause: unknown) => {
+        throw new Error("Boat command request failed", { cause });
+      });
+      const raw = await response.text();
+      let payload: unknown;
+      try {
+        payload = raw === "" ? undefined : JSON.parse(raw);
+      } catch {
+        throw new Error(`Boat command failed (${response.status})`);
+      }
+      if (response.ok) return finishedFrom(payload);
+      const code = failureCode(payload);
+      if (code !== undefined && NOT_ACCEPTED.has(code)) {
+        if (attempt < COMMAND_ATTEMPTS && RETRY_NOT_ACCEPTED.has(code)) {
+          await sleep(Math.min(4000, 200 * 2 ** (attempt - 1)));
+          continue;
+        }
+        throw new CommandNotAccepted(failureMessage(response.status, payload));
+      }
+      throw new Error(failureMessage(response.status, payload));
     }
-    if (!response.ok) throw new Error(failureMessage(response.status, payload));
-    return finishedFrom(payload);
+    throw new CommandNotAccepted("Boat command failed");
   }
 
   async function run(

@@ -55,6 +55,11 @@ export function directory(db: NodeSqlite.DatabaseSync) {
       if (!row.receipt) return { status: "uncertain" } as const;
       return { status: "done", result: decode(row.receipt) } as const;
     },
+    forget(binding: string, request: string) {
+      db.prepare(
+        "DELETE FROM deliveries WHERE binding = ? AND request = ? AND receipt IS NULL",
+      ).run(binding, request);
+    },
     delivered(binding: string, request: string, result: Payload) {
       db.prepare("UPDATE deliveries SET receipt = ? WHERE binding = ? AND request = ?").run(
         JSON.stringify(result),

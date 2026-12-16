@@ -1,4 +1,5 @@
 import type { directory, Payload } from "./directory.ts";
+import { CommandNotAccepted } from "./guest.ts";
 import { ToolError } from "./http.ts";
 
 const text = { type: "string", minLength: 1 };
@@ -61,9 +62,15 @@ export function controller(
         throw new ToolError("Request ID already used for another message.");
       if (claim.status === "uncertain")
         throw new ToolError("Delivery pending or uncertain. Check the guest before retrying.");
-      const reply = await backend.call(id, name, args);
-      store.delivered(binding, request, reply);
-      return reply;
+      try {
+        const reply = await backend.call(id, name, args);
+        store.delivered(binding, request, reply);
+        return reply;
+      } catch (error) {
+        if (!(error instanceof CommandNotAccepted)) throw error;
+        store.forget(binding, request);
+        throw new ToolError("The VM did not run that command. Retry the same request.");
+      }
     });
     if (!result) throw new ToolError("Machine unavailable.");
     return result;

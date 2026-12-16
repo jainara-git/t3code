@@ -10,7 +10,9 @@ replacement, and local composer launches still run on the selected T3 host.
 1. Prepare a [Boat environment](https://docs.boat.dev/environments/access) with a clean checkout,
    the T3 CLI, and an authenticated provider configured as the project's default. Use a separate
    T3 home on each guest. Never include the controller database, management keys, or personal T3
-   state in a guest image. Check `t3 thread list --json` in the project on a fresh and resumed VM.
+   state in a guest image. Commands start as soon as Boat reports the machine ready, including
+   while a setup script is still running, so T3 has to already be running in the image. Check
+   `t3 thread list --json` in the project on a fresh and resumed VM.
 2. On an always-on host, use the repository's Node version and run `vp i` at the root. Supply
    `BOAT_API_KEY` and an independent random `BOAT_MCP_TOKEN` (at least 32 characters) through the
    service's secret store. Use a dedicated Boat account or environment-scoped key with a spending
