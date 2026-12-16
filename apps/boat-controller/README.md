@@ -1,0 +1,55 @@
+# Boat thread controller (experimental)
+
+This is a separate, single-owner MCP endpoint. One configured Boat environment represents one
+project. Each `t3_thread_launch` runs on a private `small` sandbox. Follow-ups reuse its disk.
+Nothing changes for normal T3 clients: the controller is not a T3 WebSocket server or an OAuth
+replacement, and local composer launches still run on the selected T3 host.
+
+## Run
+
+1. Prepare a [Boat environment](https://docs.boat.dev/environments/access) with a clean checkout,
+   the T3 CLI, and an authenticated provider configured as the project's default. Use a separate
+   T3 home on each guest. Never include the controller database, management keys, or personal T3
+   state in a guest image. Check `t3 thread list --json` in the project on a fresh and resumed VM.
+2. On an always-on host, use the repository's Node version and run `vp i` at the root. Supply
+   `BOAT_API_KEY` and an independent random `BOAT_MCP_TOKEN` (at least 32 characters) through the
+   service's secret store. Use a dedicated Boat account or environment-scoped key with a spending
+   limit. The endpoint's bearer can spend compute and run the configured agent.
+3. Set `BOAT_ENVIRONMENT` to that environment's name and `BOAT_STATE_DB` to an absolute SQLite
+   path in a private directory. Start one instance:
+
+   ```sh
+   umask 077
+   node apps/boat-controller/src/main.ts
+   ```
+
+4. Connect a Streamable HTTP MCP client to `http://127.0.0.1:3774/mcp` with
+   `Authorization: Bearer <BOAT_MCP_TOKEN>`. For a remote host, use a private port forward.
+   This endpoint is for trusted agents only; it does not implement per-user grants.
+
+## Exercise a thread
+
+- Call `t3_project_list`, then `t3_thread_launch` with `projectId`, `title`, `message` and a
+  unique `clientRequestId`. Use the same request ID and arguments if the reply is lost.
+- Use `t3_thread_list`, `t3_thread_read` and `t3_thread_wait` with the returned thread ID where
+  needed. Sleeping reads return the most recent cached messages, not a full transcript backup.
+- After the guest becomes idle, verify `archived` in Boat. Wait more than ten minutes to exercise
+  a cold boot. Call `t3_thread_send` with `threadId`, `message` and a new `clientRequestId`.
+  Verify that the same sandbox resumes and earlier files remain.
+- When delivery is uncertain, inspect the guest before manually retrying under a different ID.
+  Retrying automatically could run the same task twice.
+
+## Operational limits
+
+Keep the controller online. A Boat TTL is an emergency deadline, not an idle detector, and can
+interrupt work during a controller outage. Do not rely on detached processes surviving a stop.
+For background builds, hold a shared lock for the lifetime of the job:
+
+```sh
+flock -s /tmp/t3-boat-build.lock npm run build
+```
+
+Back up the private state database (including its conversation cache) and push important work.
+Boat [retains stopped disks for at least 14 days](https://docs.boat.dev/snapshots); after expiry
+the controller cannot recreate unpushed changes. Stopping is not deletion. Retire unwanted
+sandboxes explicitly in Boat. Starts and resumes count against [plan limits](https://docs.boat.dev/pricing).
