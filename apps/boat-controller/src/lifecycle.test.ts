@@ -134,7 +134,7 @@ test("sweep stops an idle VM unless the guest is busy", async () => {
   await expect(life.run("binding", false, async () => "awake")).resolves.toBeUndefined();
 });
 
-test("a dead sandbox is never silently replaced with a blank disk", async () => {
+test("an error sandbox resumes its snapshot and a missing one is not replaced", async () => {
   const { events, sandboxes, lifecycle } = harness();
   const life = lifecycle();
   await life.run("binding", true, async () => "started");
@@ -142,6 +142,34 @@ test("a dead sandbox is never silently replaced with a blank disk", async () => 
   if (!sandbox) throw new Error("missing sandbox");
   sandbox.state = "error";
   await expect(life.run("binding", false, async () => "awake")).resolves.toBeUndefined();
+  await expect(life.run("binding", true, async (id) => id)).resolves.toBe("bx_1");
+  expect(events).toContain("resume:bx_1");
+
+  sandboxes.delete("bx_1");
   await expect(life.run("binding", true, async (id) => id)).rejects.toThrow(/unavailable/);
   expect(events.filter((event) => event.startsWith("create:"))).toHaveLength(1);
+});
+
+test("a ready machine is usable while its setup script is still running", async () => {
+  const box = harness();
+  const created = box.driver.create.bind(box.driver);
+  box.driver.create = async (environmentName, idempotencyKey) => {
+    const sandbox = await created(environmentName, idempotencyKey);
+    sandbox.setupStatus = "running";
+    return sandbox;
+  };
+  const waits: number[] = [];
+  const life = createLifecycle({
+    db: box.db,
+    driver: box.driver,
+    environmentName: "guest",
+    busy: async () => false,
+    now: () => 1_000_000,
+    idleMs: 1_000,
+    delay: async () => {
+      waits.push(1);
+    },
+  });
+  await expect(life.run("binding", true, async (id) => id)).resolves.toBe("bx_1");
+  expect(waits).toEqual([]);
 });

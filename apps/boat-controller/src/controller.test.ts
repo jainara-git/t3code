@@ -2,6 +2,7 @@ import { assert, expect, test } from "vite-plus/test";
 import * as NodeSqlite from "node:sqlite";
 import { controller } from "./controller.ts";
 import { directory } from "./directory.ts";
+import { CommandNotAccepted } from "./guest.ts";
 
 test("parallel launch retries and restart reuse a VM; only a send wakes it", async () => {
   using db = new NodeSqlite.DatabaseSync(":memory:");
@@ -66,4 +67,29 @@ test("a lost guest response is not replayed as another turn after a restart", as
   await expect(retry()).rejects.toThrow(/Connection closed/);
   await expect(retry()).rejects.toThrow(/uncertain/);
   assert.equal(sent, 1);
+});
+
+test("a command Boat did not run can be retried with the same request", async () => {
+  using db = new NodeSqlite.DatabaseSync(":memory:");
+  let attempts = 0;
+  const connect = () =>
+    controller("demo", directory(db), {
+      run: (_binding, _wake, fn) => fn("vm"),
+      async call(_id, name) {
+        attempts += 1;
+        if (name === "t3_thread_launch" && attempts === 1) {
+          throw new CommandNotAccepted("Boat command failed (409): restoring");
+        }
+        return { threadId: "one" };
+      },
+    });
+  const args = {
+    projectId: "demo",
+    title: "First",
+    message: "Start",
+    clientRequestId: "same",
+  };
+  await expect(connect()("t3_thread_launch", args)).rejects.toThrow(/did not run/);
+  await expect(connect()("t3_thread_launch", args)).resolves.toMatchObject({ threadId: "one" });
+  assert.equal(attempts, 2);
 });

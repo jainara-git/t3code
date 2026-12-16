@@ -1,6 +1,6 @@
 import * as NodeAssert from "node:assert/strict";
 import { test } from "vite-plus/test";
-import { BUILD_LOCK, createGuest, GUEST_WORKDIR } from "./guest.ts";
+import { BUILD_LOCK, CommandNotAccepted, createGuest, GUEST_WORKDIR } from "./guest.ts";
 
 const SANDBOX = "bx_23456789";
 const KEY = "boat_super_secret_key";
@@ -41,7 +41,11 @@ function finished(scripted: Scripted): unknown {
 
 function capture(
   responses: Scripted[],
-  timing?: { waitTimeoutMs: number; pollIntervalMs: number },
+  timing?: {
+    waitTimeoutMs?: number;
+    pollIntervalMs?: number;
+    sleep?: (ms: number) => Promise<void>;
+  },
 ) {
   const seen: Array<{
     url: string;
@@ -244,4 +248,39 @@ test("rejects a bad sandbox, tool, or Boat failure without leaking the key", asy
   );
   NodeAssert.throws(() => createGuest("  boat_key"), /Invalid Boat API key/);
   NodeAssert.throws(() => createGuest(""), /Invalid Boat API key/);
+});
+
+test("retries a command Boat did not run and does not replay an unknown failure", async () => {
+  const restoring = {
+    status: 409,
+    payload: {
+      ok: false,
+      code: "sandbox_restoring",
+      message: "The command did not run",
+    },
+  };
+  const slept: number[] = [];
+  const recovered = capture([restoring, { stdout: JSON.stringify([{ threadId: "thread_1" }]) }], {
+    sleep: async (ms) => {
+      slept.push(ms);
+    },
+  });
+  NodeAssert.deepEqual(await recovered.guest.call(SANDBOX, "t3_thread_list", {}), {
+    threads: [{ threadId: "thread_1" }],
+    nextCursor: null,
+  });
+  NodeAssert.deepEqual(slept, [200]);
+  NodeAssert.equal(recovered.seen.length, 2);
+
+  const stopped = capture(
+    [
+      {
+        status: 409,
+        payload: { ok: false, code: "machine_not_running", message: "Sandbox is stopped" },
+      },
+    ],
+    { sleep: async () => undefined },
+  );
+  await NodeAssert.rejects(stopped.guest.call(SANDBOX, "t3_thread_list", {}), CommandNotAccepted);
+  NodeAssert.equal(stopped.seen.length, 1);
 });

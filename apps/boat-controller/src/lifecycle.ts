@@ -3,7 +3,8 @@ import * as Effect from "effect/Effect";
 import type { BoatDriver, Sandbox } from "./driver.ts";
 
 const ASLEEP = new Set(["archived", "archiving"]);
-const DEAD = new Set(["error", "cancelled"]);
+// `error` still has its last snapshot. `cancelled` and a missing id do not.
+const GONE = new Set(["cancelled"]);
 
 interface Row {
   sandboxId: string | undefined;
@@ -90,13 +91,9 @@ export function createLifecycle(options: LifecycleOptions) {
   async function ready(machine: Sandbox) {
     let current: Sandbox | undefined = machine;
     for (let attempt = 0; attempt < 90 && current; attempt++) {
-      if (DEAD.has(current.state) || current.setupStatus === "failed") break;
-      if (
-        ["ready", "idle", "running"].includes(current.state) &&
-        current.setupStatus !== "pending" &&
-        current.setupStatus !== "running"
-      )
-        return current.id;
+      if (GONE.has(current.state)) break;
+      // Boat reports ready while a setup script is still running. Commands work then.
+      if (["ready", "idle", "running"].includes(current.state)) return current.id;
       await delay();
       current = await driver.get(machine.id);
     }
@@ -123,14 +120,14 @@ export function createLifecycle(options: LifecycleOptions) {
       sandbox = await driver.get(row.sandboxId);
     }
     if (wake && sandbox?.state === "archiving") throw new Error("Still stopping");
-    if (!sandbox || DEAD.has(sandbox.state)) {
+    if (!sandbox || GONE.has(sandbox.state)) {
       if (!wake) {
         save(binding, { ...row, active: false });
         return undefined;
       }
       throw new Error("Original sandbox unavailable; refusing to replace its disk");
     }
-    if (ASLEEP.has(sandbox.state)) {
+    if (ASLEEP.has(sandbox.state) || sandbox.state === "error") {
       if (!wake) {
         save(binding, { ...row, active: false });
         return undefined;
@@ -168,7 +165,12 @@ export function createLifecycle(options: LifecycleOptions) {
     if (!row?.active || !row.sandboxId) return;
     const now = clock();
     const sandbox = await driver.get(row.sandboxId);
-    if (!sandbox || ASLEEP.has(sandbox.state) || DEAD.has(sandbox.state)) {
+    if (
+      !sandbox ||
+      ASLEEP.has(sandbox.state) ||
+      GONE.has(sandbox.state) ||
+      sandbox.state === "error"
+    ) {
       save(binding, { ...row, active: false });
       return;
     }
