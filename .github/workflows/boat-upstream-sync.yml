@@ -2,8 +2,9 @@ name: Upstream sync candidate
 
 # Integrates pingdotgg/t3code main onto a side branch and opens a pull request into this
 # fork's main. It never pushes to main and never merges that pull request. The job uses
-# the default token, which does not start workflow runs, and records the merge with
-# git merge-tree so upstream files are not checked out or executed.
+# the default token, which does not start workflow runs. It records the merge with
+# git merge-tree, then rewrites Blacksmith runner labels to GitHub-hosted runners.
+# Upstream files are not executed.
 
 on:
   schedule:
@@ -84,6 +85,62 @@ jobs:
               --jq ".[0].number // empty"
           }
 
+          # This fork has no Blacksmith runners. Public repositories run standard
+          # GitHub-hosted runners for free, so keep those labels across upstream syncs.
+          hosted_runner_tree() {
+            local tree="$1"
+            local index path blob updated sha mode changed
+            index="$(mktemp)"
+            GIT_INDEX_FILE="$index" git read-tree "$tree"
+            changed=0
+            while IFS= read -r path; do
+              [ -n "$path" ] || continue
+              blob="$(mktemp)"
+              updated="$(mktemp)"
+              git cat-file blob "$(GIT_INDEX_FILE="$index" git rev-parse ":$path")" > "$blob"
+              python3 - "$blob" "$updated" <<'PY'
+          import pathlib, re, sys
+          source, destination = sys.argv[1], sys.argv[2]
+          text = pathlib.Path(source).read_text()
+
+          def hosted(label: str) -> str:
+              if "ubuntu" in label and label.endswith("-arm"):
+                  return "ubuntu-24.04-arm"
+              if "macos" in label:
+                  return "macos-latest"
+              if "windows" in label:
+                  return "windows-2025"
+              if "ubuntu" in label:
+                  return "ubuntu-24.04"
+              return ""
+
+          pattern = re.compile(r"^([ \t]*)(runs-on|runner):[ \t]+(blacksmith-\S+?)[ \t]*$", re.M)
+
+          def replace(match: re.Match[str]) -> str:
+              runner = hosted(match.group(3))
+              if not runner:
+                  return match.group(0)
+              return f"{match.group(1)}{match.group(2)}: {runner}"
+
+          pathlib.Path(destination).write_text(pattern.sub(replace, text))
+          PY
+              if ! cmp -s "$blob" "$updated"; then
+                sha="$(git hash-object -w "$updated")"
+                mode="$(GIT_INDEX_FILE="$index" git ls-files -s -- "$path" | awk '{ print $1 }')"
+                GIT_INDEX_FILE="$index" git update-index --cacheinfo "${mode},${sha},${path}"
+                changed=1
+              fi
+              rm -f "$blob" "$updated"
+            done < <(git ls-tree -r --name-only "$tree" | grep -E '^\.github/workflows/[^/]+\.ya?ml$' || true)
+            if [ "$changed" -eq 0 ]; then
+              rm -f "$index"
+              printf '%s\n' "$tree"
+              return
+            fi
+            GIT_INDEX_FILE="$index" git write-tree
+            rm -f "$index"
+          }
+
           retire_candidate() {
             local reason="$1"
             local pr
@@ -105,8 +162,9 @@ jobs:
           fi
 
           desired=""
+          merged_tree=""
           if git merge-base --is-ancestor "$main_sha" "$upstream_sha"; then
-            desired="$upstream_sha"
+            merged_tree="$(git rev-parse "${upstream_sha}^{tree}")"
           else
             merge_output=""
             merge_status=0
@@ -119,25 +177,41 @@ jobs:
               printf '%s\n' "$merge_output"
               exit "$merge_status"
             fi
-            tree="$(printf '%s\n' "$merge_output" | awk 'NR==1 { print $1 }')"
-            git rev-parse --verify "${tree}^{tree}" >/dev/null
-            if [ -n "$remote_sha" ]; then
-              origin_git fetch --no-tags --no-recurse-submodules origin \
-                "refs/heads/${INTEGRATION_BRANCH}:refs/remotes/origin/${INTEGRATION_BRANCH}"
-              existing="$(git rev-parse "refs/remotes/origin/${INTEGRATION_BRANCH}")"
-              existing_p1="$(git rev-parse -q --verify "${existing}^1" || true)"
-              existing_p2="$(git rev-parse -q --verify "${existing}^2" || true)"
-              if [ "$existing_p1" = "$main_sha" ] && [ "$existing_p2" = "$upstream_sha" ]; then
-                desired="$existing"
-              fi
+            merged_tree="$(printf '%s\n' "$merge_output" | awk 'NR==1 { print $1 }')"
+          fi
+          git rev-parse --verify "${merged_tree}^{tree}" >/dev/null
+          tree="$(hosted_runner_tree "$merged_tree")"
+          git rev-parse --verify "${tree}^{tree}" >/dev/null
+          if git merge-base --is-ancestor "$main_sha" "$upstream_sha"; then
+            if [ "$tree" = "$merged_tree" ]; then
+              desired="$upstream_sha"
             fi
-            if [ -z "$desired" ]; then
+          elif [ -n "$remote_sha" ]; then
+            origin_git fetch --no-tags --no-recurse-submodules origin \
+              "refs/heads/${INTEGRATION_BRANCH}:refs/remotes/origin/${INTEGRATION_BRANCH}"
+            existing="$(git rev-parse "refs/remotes/origin/${INTEGRATION_BRANCH}")"
+            existing_p1="$(git rev-parse -q --verify "${existing}^1" || true)"
+            existing_p2="$(git rev-parse -q --verify "${existing}^2" || true)"
+            existing_tree="$(git rev-parse "${existing}^{tree}")"
+            if [ "$existing_p1" = "$main_sha" ] && [ "$existing_p2" = "$upstream_sha" ] && [ "$existing_tree" = "$tree" ]; then
+              desired="$existing"
+            fi
+          fi
+          if [ -z "$desired" ]; then
+            if git merge-base --is-ancestor "$main_sha" "$upstream_sha"; then
+              desired="$(
+                git -c core.hooksPath=/dev/null commit-tree "$tree" \
+                  -p "$upstream_sha" \
+                  -m "chore: integrate upstream main" \
+                  -m "Candidate integration of pingdotgg/t3code ${upstream_sha} into fork ${BASE_BRANCH} ${main_sha}. Blacksmith runner labels are rewritten to GitHub-hosted runners. Not merged automatically."
+              )"
+            else
               desired="$(
                 git -c core.hooksPath=/dev/null commit-tree "$tree" \
                   -p "$main_sha" \
                   -p "$upstream_sha" \
                   -m "chore: integrate upstream main" \
-                  -m "Candidate integration of pingdotgg/t3code ${upstream_sha} into fork ${BASE_BRANCH} ${main_sha}. Not merged automatically."
+                  -m "Candidate integration of pingdotgg/t3code ${upstream_sha} into fork ${BASE_BRANCH} ${main_sha}. Blacksmith runner labels are rewritten to GitHub-hosted runners. Not merged automatically."
               )"
             fi
           fi
@@ -167,7 +241,7 @@ jobs:
 
           This pull request is not auto-merged. Review the diff and merge it manually to update \`${BASE_BRANCH}\`. The workflow rewrites \`${INTEGRATION_BRANCH}\` when \`${BASE_BRANCH}\` or upstream \`main\` moves.
 
-          This job only fetches git objects and updates \`${INTEGRATION_BRANCH}\`. It does not check out upstream files, run repository code, or merge this pull request.
+          This job only fetches git objects and updates \`${INTEGRATION_BRANCH}\`. It rewrites Blacksmith runner labels to GitHub-hosted runners. It does not run repository code or merge this pull request.
           EOF
 
           pr="$(list_pr)"
