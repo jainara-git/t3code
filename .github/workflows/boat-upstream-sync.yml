@@ -74,8 +74,9 @@ jobs:
             git -c "http.extraheader=AUTHORIZATION: bearer ${GH_TOKEN}" "$@"
           }
 
+          # `-f` makes `gh api` POST, and POST /pulls creates a pull request.
           list_pr() {
-            gh api "repos/${GITHUB_REPOSITORY}/pulls" \
+            gh api --method GET "repos/${GITHUB_REPOSITORY}/pulls" \
               -f state=open \
               -f base="$BASE_BRANCH" \
               -f head="${GITHUB_REPOSITORY_OWNER}:${INTEGRATION_BRANCH}" \
