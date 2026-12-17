@@ -33,19 +33,26 @@ class HttpFailure {
   }
 }
 
+export interface ServerOptions {
+  /** Hostname a loopback tunnel may present. The process still refuses other peers. */
+  publicHost?: string;
+}
+
 export function createMcpServer(
   token: string,
   tools: readonly { name: string; description: string; inputSchema: object }[],
   call: (name: string, args: Record<string, unknown>) => Promise<unknown>,
+  options?: ServerOptions,
 ): NodeHttp.Server {
   if (typeof token !== "string" || !/^[\x21-\x7e]{1,256}$/.test(token))
     throw new Error("Invalid MCP token");
   if (typeof call !== "function") throw new Error("Missing tool handler");
+  const publicHost = publicHostname(options?.publicHost);
   const published = publishTools(tools);
   const names = new Set(published.map((tool) => tool.name));
   const tokenDigest = NodeCrypto.createHash("sha256").update(token).digest();
   const server = NodeHttp.createServer((req, res) => {
-    void handle(req, res, tokenDigest, published, names, call).catch(() => {
+    void handle(req, res, tokenDigest, publicHost, published, names, call).catch(() => {
       if (!res.headersSent) sendJson(res, 500, rpcError(null, -32603, "Internal error"));
       else res.destroy();
     });
@@ -128,6 +135,7 @@ async function handle(
   req: NodeHttp.IncomingMessage,
   res: NodeHttp.ServerResponse,
   tokenDigest: Buffer,
+  publicHost: string | undefined,
   tools: readonly ToolDefinition[],
   names: ReadonlySet<string>,
   call: (name: string, args: Record<string, unknown>) => Promise<unknown>,
@@ -135,10 +143,15 @@ async function handle(
   let id: string | number | null = null;
   try {
     assertLoopbackPeer(req);
-    assertLoopbackHeader(headerOne(req.headers.host), hostIsLoopback, 403, "Forbidden");
-    // CLI clients omit Origin. Browsers send it, and only a loopback origin is trusted.
+    assertLoopbackHeader(
+      headerOne(req.headers.host),
+      (host) => hostIsLoopback(host) || hostMatches(host, publicHost),
+      403,
+      "Forbidden",
+    );
+    // CLI clients omit Origin. Browsers send it. A tunnel may send its own https origin.
     const origin = headerOne(req.headers.origin);
-    if (origin !== undefined && !originAllowed(origin))
+    if (origin !== undefined && !originAllowed(origin, publicHost))
       throw new HttpFailure(403, -32003, "Forbidden");
     const length = declaredLength(req.headers["content-length"]);
     if (length !== undefined && length > MAX_BODY_BYTES)
@@ -328,11 +341,39 @@ function authorized(header: string | undefined, tokenDigest: Buffer): boolean {
   return NodeCrypto.timingSafeEqual(digest, tokenDigest);
 }
 
-function originAllowed(origin: string): boolean {
+function publicHostname(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const host = value.trim().toLowerCase();
+  if (
+    host.length === 0 ||
+    host.length > 253 ||
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)
+  )
+    throw new Error("Invalid public host");
+  return host;
+}
+
+function hostMatches(host: string, publicHost: string | undefined): boolean {
+  if (publicHost === undefined) return false;
+  const colon = host.lastIndexOf(":");
+  const name = colon !== -1 && /^\d+$/.test(host.slice(colon + 1)) ? host.slice(0, colon) : host;
+  return name.toLowerCase() === publicHost;
+}
+
+function originAllowed(origin: string, publicHost: string | undefined): boolean {
   if (origin === "null") return false;
   try {
     const url = new URL(origin);
-    return (url.protocol === "http:" || url.protocol === "https:") && isLoopbackHost(url.hostname);
+    if (url.username !== "" || url.password !== "" || (url.pathname !== "/" && url.pathname !== ""))
+      return false;
+    if ((url.protocol === "http:" || url.protocol === "https:") && isLoopbackHost(url.hostname))
+      return true;
+    return (
+      publicHost !== undefined &&
+      url.protocol === "https:" &&
+      url.port === "" &&
+      url.hostname.toLowerCase() === publicHost
+    );
   } catch {
     return false;
   }
