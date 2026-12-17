@@ -1,0 +1,22 @@
+[Unit]
+Description=Boat thread controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=boat
+Group=boat
+WorkingDirectory=/opt/t3code
+EnvironmentFile=/etc/boat-controller.env
+ExecStart=/usr/bin/node /opt/t3code/apps/boat-controller/src/main.ts
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/boat-controller
+
+[Install]
+WantedBy=multi-user.target

@@ -156,6 +156,56 @@ test("returns structured content plus text and hides other failures", async () =
   }
 });
 
+test("accepts the configured tunnel host and still rejects every other name", async () => {
+  expect(() => createMcpServer(TOKEN, [], async () => ({}), { publicHost: "not a host" })).toThrow(
+    /public host/,
+  );
+  const server = createMcpServer(TOKEN, [], async () => ({}), {
+    publicHost: "threads.example.com",
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, () => resolve());
+  });
+  const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
+  const ask = (headers: Record<string, string>) =>
+    new Promise<{ status: number }>((resolve, reject) => {
+      const req = NodeHttp.request(
+        {
+          hostname: "127.0.0.1",
+          port: portOf(server),
+          path: "/mcp",
+          method: "POST",
+          headers: {
+            accept: "application/json, text/event-stream",
+            "content-type": "application/json",
+            authorization: `Bearer ${TOKEN}`,
+            ...headers,
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve({ status: res.statusCode ?? 0 });
+        },
+      );
+      req.on("error", reject);
+      req.end(JSON.stringify(ping));
+    });
+  try {
+    expect((await ask({ host: "threads.example.com" })).status).toBe(200);
+    expect((await ask({ host: "threads.example.com:443" })).status).toBe(200);
+    expect((await ask({ host: "evil.example" })).status).toBe(403);
+    expect(
+      (await ask({ host: "threads.example.com", origin: "https://threads.example.com" })).status,
+    ).toBe(200);
+    expect(
+      (await ask({ host: "threads.example.com", origin: "http://threads.example.com" })).status,
+    ).toBe(403);
+    expect((await ask({ host: "127.0.0.1", origin: "https://evil.example" })).status).toBe(403);
+  } finally {
+    await close(server);
+  }
+});
+
 test("accepts only a loopback client and a bounded body", async () => {
   const server = createMcpServer(TOKEN, [], async () => ({}));
   expect(server.listening).toBe(false);

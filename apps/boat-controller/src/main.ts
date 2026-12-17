@@ -42,7 +42,13 @@ if (import.meta.main) {
     run: lifecycle.run.bind(lifecycle),
     call: guest.call,
   });
-  const server = createMcpServer(token, tools, call);
+  const publicHost = process.env.BOAT_PUBLIC_HOST?.trim();
+  const server = createMcpServer(
+    token,
+    tools,
+    call,
+    publicHost === undefined || publicHost.length === 0 ? undefined : { publicHost },
+  );
   server.listen(3774, "127.0.0.1", () => {
     const worker = Effect.tryPromise({
       try: () => lifecycle.sweep(),

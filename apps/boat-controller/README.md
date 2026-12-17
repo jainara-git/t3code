@@ -26,8 +26,35 @@ replacement, and local composer launches still run on the selected T3 host.
    ```
 
 4. Connect a Streamable HTTP MCP client to `http://127.0.0.1:3774/mcp` with
-   `Authorization: Bearer <BOAT_MCP_TOKEN>`. For a remote host, use a private port forward.
-   This endpoint is for trusted agents only; it does not implement per-user grants.
+   `Authorization: Bearer <BOAT_MCP_TOKEN>`. This endpoint is for one trusted operator. It does
+   not implement per-user grants. T3 pairing authenticates clients of a T3 server; it does not
+   authenticate this controller.
+
+## Raspberry Pi
+
+Run the controller on the Pi and publish it with a Cloudflare tunnel. The tunnel is only the
+pipe. The bearer above is the authentication. Leave Cloudflare Access off.
+
+The process keeps listening on `127.0.0.1`. `cloudflared` on the same Pi is the only client that
+should connect, and it must present `BOAT_PUBLIC_HOST` as the request host.
+
+1. Install Node 24 and `cloudflared`. Clone this repo, run `vp i`, and create
+   `/etc/boat-controller.env` mode `0600` with `BOAT_API_KEY`, `BOAT_MCP_TOKEN`,
+   `BOAT_ENVIRONMENT`, `BOAT_STATE_DB=/var/lib/boat-controller/state.sqlite`, and
+   `BOAT_PUBLIC_HOST` (the tunnel hostname, no scheme and no port).
+2. Create a `boat` user that owns `/var/lib/boat-controller`. Install
+   `deploy/boat-controller.service` and point its paths at this checkout. Start that unit.
+3. Point the tunnel at `http://127.0.0.1:3774` for that hostname. A named tunnel ingress:
+
+   ```yaml
+   ingress:
+     - hostname: threads.example.com
+       service: http://127.0.0.1:3774
+     - service: http_status:404
+   ```
+
+4. Point the MCP client at `https://threads.example.com/mcp` with the same bearer. A client that
+   sends `Origin` must use `https://threads.example.com`.
 
 ## Exercise a thread
 
