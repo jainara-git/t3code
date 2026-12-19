@@ -370,7 +370,7 @@ const make = Effect.fn("NodePtyAdapter.make")(function* () {
               ...(ssh === undefined ? { cwd: input.cwd } : {}),
               cols: input.cols,
               rows: input.rows,
-              env,
+              env: ssh === undefined ? env : process.env,
               name: "xterm-256color",
             },
           );

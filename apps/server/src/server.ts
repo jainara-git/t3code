@@ -1461,7 +1461,7 @@ const layerMakeServer = Layer.unwrap(
         Effect.gen(function* () {
           if (!boatEnabled()) return;
           const config = yield* ServerConfig.ServerConfig;
-          configureBoatRuntime({ stateDir: config.stateDir, dbPath: config.dbPath });
+          configureBoatRuntime({ stateDir: config.stateDir });
           yield* Effect.forkScoped(
             Effect.promise(() => sweepIdle()).pipe(
               Effect.catchCause((cause) => Effect.logWarning("Boat idle sweep failed", cause)),

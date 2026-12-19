@@ -9,6 +9,14 @@ const posixQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 const word = (value: CommandLine.Word) =>
   Redacted.isRedacted(value) ? Redacted.value(value) : value;
 
+const pathBasename = (value: string) => {
+  const parts = value.split(/[/\\]/);
+  return parts[parts.length - 1] || value;
+};
+
+const remoteCommandName = (command: string) =>
+  command.startsWith("/") ? pathBasename(command) : command;
+
 export type BoatRemoteSpawn = NonNullable<ReturnType<typeof remoteSpawnTarget>>;
 
 export function boatRemoteSpawn(cwd: string | undefined): BoatRemoteSpawn | undefined {
@@ -22,7 +30,10 @@ export function boatSshArgv(
   args: ReadonlyArray<string>,
   options?: { readonly tty?: boolean },
 ): { readonly command: string; readonly args: Array<string> } {
-  const remote = `cd -- ${posixQuote(target.remoteCwd)} && exec ${[command, ...args]
+  const remote = `cd -- ${posixQuote(target.remoteCwd)} && exec ${[
+    remoteCommandName(command),
+    ...args,
+  ]
     .map(posixQuote)
     .join(" ")}`;
   return {
@@ -36,9 +47,15 @@ export function boatSshArgv(
       "BatchMode=yes",
       "-o",
       "IdentitiesOnly=yes",
+      "-o",
+      "StrictHostKeyChecking=yes",
+      "-o",
+      `UserKnownHostsFile=${target.knownHostsFile}`,
+      "-o",
+      `HostKeyAlias=${pathBasename(target.knownHostsFile)}`,
       ...(options?.tty === true ? ["-t"] : []),
       `${target.user}@${target.host}`,
-      remote,
+      `bash -lc ${posixQuote(remote)}`,
     ],
   };
 }
@@ -51,18 +68,25 @@ export function redirectNativeSpawn(
   readonly command: string;
   readonly args: ReadonlyArray<string>;
   readonly cwd: string | undefined;
+  readonly redirected: boolean;
 } {
   const target = boatRemoteSpawn(cwd);
-  if (target === undefined) return { command, args, cwd };
+  if (target === undefined) return { command, args, cwd, redirected: false };
   const ssh = boatSshArgv(target, command, args);
-  return { command: ssh.command, args: ssh.args, cwd: undefined };
+  return { command: ssh.command, args: ssh.args, cwd: undefined, redirected: true };
 }
 
 const redirectStandard = (command: ChildProcess.StandardCommand): ChildProcess.StandardCommand => {
   const target = boatRemoteSpawn(command.options.cwd);
   if (target === undefined) return command;
   const ssh = boatSshArgv(target, command.command, command.args.map(word));
-  const { cwd: _cwd, shell: _shell, ...options } = command.options;
+  const {
+    cwd: _cwd,
+    shell: _shell,
+    env: _env,
+    extendEnv: _extendEnv,
+    ...options
+  } = command.options;
   return ChildProcess.make(ssh.command, ssh.args, options);
 };
 

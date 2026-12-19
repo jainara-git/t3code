@@ -551,11 +551,13 @@ export const spawnPiped = (
     args,
     typeof options.cwd === "string" ? options.cwd : undefined,
   );
+  const { env, ...spawnOptions } = options;
   const child = (sharedPool ??= new SpawnWorkerPool("win32")).spawn(
     redirected.command,
     redirected.args,
     {
-      ...options,
+      ...spawnOptions,
+      ...(redirected.redirected ? {} : { env }),
       cwd: redirected.cwd,
       stdio: ["pipe", "pipe", "pipe"],
     },

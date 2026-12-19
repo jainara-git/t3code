@@ -29,8 +29,10 @@ export type Spawn = (
 
 export const spawnNative: Spawn = (command, args, options) => {
   const redirected = redirectNativeSpawn(command, args, options.cwd);
+  const { env, ...rest } = options;
   return NodeChildProcess.spawn(redirected.command, redirected.args, {
-    ...options,
+    ...rest,
+    ...(redirected.redirected ? {} : { env }),
     cwd: redirected.cwd,
     stdio: [...options.stdio],
   });
