@@ -94,7 +94,8 @@ which does not include Boat.
 1. Install `git`, `openssh-client`, `rsync`, and Vite+. Clone this repository to `~/t3code`,
    then run `vp i`, `vp run --filter @t3tools/web build`, and `node apps/server/scripts/cli.ts build`.
 2. Install `claude` and `codex` on the Pi and sign them in. T3 checks provider status on the Pi
-   even though the turn itself runs on the VM.
+   even though the turn itself runs on the VM. The VM uses Boat's own Claude and Codex sign-in.
+   The Pi login folders stay on the Pi.
 3. Write `~/.t3/boat.env` mode `0600` with `BOAT_API_KEY` and `BOAT_ENVIRONMENT=t3`. Leave
    `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` unset so the VM uses the Boat subscriptions.
 4. Keep the Boat environment `t3` private: Safe for third parties off, GitHub and agent
@@ -114,5 +115,5 @@ which does not include Boat.
    The folder should appear on the VM, and the finished files should come back to the Pi.
 
 The update timer fast-forwards `~/t3code` to this fork's `main`, rebuilds, and restarts the
-service. It does not install official T3 releases. Each thread's folder is copied to its VM and
-synced back. Idle VMs sleep. Deleting the thread deletes the VM.
+service. It does not install official T3 releases. Each thread's project folder is copied to its
+VM and synced back. Idle VMs sleep. Deleting the thread deletes the VM.

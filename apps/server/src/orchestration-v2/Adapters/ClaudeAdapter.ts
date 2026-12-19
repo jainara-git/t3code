@@ -105,6 +105,7 @@ import {
   mcpAppToolResourceUri,
 } from "@t3tools/shared/mcpApp";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { boatEnabled } from "../../boat/runtime.ts";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
@@ -17342,12 +17343,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 const transcript = yield* claudeTranscriptState(nativeThreadId).pipe(
                   Effect.orElseSucceed(() => "unreadable" as const),
                 );
+                // Boat keeps the Claude transcript on the VM. The Pi copy is not the conversation.
                 // This home (CLAUDE_CONFIG_DIR) has no such conversation, e.g. after a move to
                 // another instance; failing hands the thread's history to a fresh session.
                 if (
-                  transcript === "empty" ||
-                  transcript === "missing" ||
-                  (transcript === "unreadable" && threadInput.importedNativeSession === true)
+                  !boatEnabled() &&
+                  (transcript === "empty" ||
+                    transcript === "missing" ||
+                    (transcript === "unreadable" && threadInput.importedNativeSession === true))
                 ) {
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CLAUDE_PROVIDER,

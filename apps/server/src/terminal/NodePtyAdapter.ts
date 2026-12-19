@@ -365,7 +365,6 @@ const make = Effect.fn("NodePtyAdapter.make")(function* () {
               : boatSshArgv(remote, input.shell, input.args ?? [], {
                   tty: true,
                   cwd: input.cwd,
-                  env: input.env,
                 });
           const nativeProcess = nodePty.spawn(
             ssh?.command ?? input.shell,

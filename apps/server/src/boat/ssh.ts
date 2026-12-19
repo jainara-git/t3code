@@ -197,27 +197,6 @@ async function chownSandboxPath(
   );
 }
 
-export async function installSandboxCodexAuth(
-  run: BoatCommandRunner,
-  session: BoatSshSession,
-  codexHomes: readonly string[],
-) {
-  if (codexHomes.length === 0) return;
-  const user = sshUser(session);
-  const copies = codexHomes
-    .map(
-      (home) =>
-        `sudo mkdir -p -- ${shellQuote(home)} && sudo cp -- /home/user/.codex/auth.json ${shellQuote(`${home}/auth.json`)} && sudo chown -R ${user}:${user} -- ${shellQuote(home)}`,
-    )
-    .join(" && ");
-  await sshChecked(
-    run,
-    session,
-    `if [ -f /home/user/.codex/auth.json ]; then ${copies}; fi`,
-    "Could not install the Boat Codex login",
-  );
-}
-
 async function remotePathKind(run: BoatCommandRunner, session: BoatSshSession, remotePath: string) {
   const result = await run("ssh", [
     ...sshArgs(session),
@@ -233,34 +212,11 @@ async function remotePathKind(run: BoatCommandRunner, session: BoatSshSession, r
   return result.stdout.trim();
 }
 
-/** Codex session stores and caches. Copying them blocks the first turn. Claude projects/ still sync so resume can find the transcript. */
-export const PROVIDER_HOME_EXCLUDES = [
-  "sessions/",
-  "archived_sessions/",
-  "logs/",
-  "log/",
-  "cache/",
-  "debug/",
-  "sqlite/",
-  "shell_snapshots/",
-  "shell-snapshots/",
-  "file-history/",
-  "worktrees/",
-  "statsig/",
-  "telemetry/",
-  "downloads/",
-  "paste-cache/",
-] as const;
-
-function rsyncExcludeArgs(excludes: readonly string[] | undefined) {
-  return (excludes ?? []).flatMap((pattern) => ["--exclude", pattern]);
-}
-
 export async function syncPathToSandbox(
   run: BoatCommandRunner,
   session: BoatSshSession,
   localPath: string,
-  options?: { readonly replace?: boolean; readonly excludes?: readonly string[] },
+  options?: { readonly replace?: boolean },
 ) {
   const stat = NodeFS.statSync(localPath);
   await runChecked(
@@ -286,7 +242,6 @@ export async function syncPathToSandbox(
     [
       "-az",
       ...(replace ? ["--delete"] : []),
-      ...rsyncExcludeArgs(options?.excludes),
       "--rsync-path",
       "sudo rsync",
       "-e",
@@ -349,7 +304,7 @@ export async function syncPathFromSandbox(
   run: BoatCommandRunner,
   session: BoatSshSession,
   localPath: string,
-  options?: { readonly optional?: boolean; readonly excludes?: readonly string[] },
+  options?: { readonly optional?: boolean },
 ) {
   const kind = await remotePathKind(run, session, localPath);
   if (kind === "missing") {
@@ -365,17 +320,7 @@ export async function syncPathFromSandbox(
   await runChecked(
     run,
     "rsync",
-    [
-      "-az",
-      "--delete",
-      ...rsyncExcludeArgs(options?.excludes),
-      "--rsync-path",
-      "sudo rsync",
-      "-e",
-      rsyncSsh(session),
-      source,
-      destination,
-    ],
+    ["-az", "--delete", "--rsync-path", "sudo rsync", "-e", rsyncSsh(session), source, destination],
     `Could not sync ${localPath} from the Boat sandbox`,
   );
 }

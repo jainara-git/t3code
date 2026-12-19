@@ -55,32 +55,6 @@ export function boatRemoteSpawn(cwd: string | undefined): BoatRemoteSpawn | unde
   return remoteSpawnTarget(cwd);
 }
 
-function expandHome(value: string, home: string) {
-  if (value === "~") return home;
-  if (value.startsWith("~/")) return `${home}/${value.slice(2)}`;
-  return value;
-}
-
-function envText(
-  env: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>> | undefined,
-  name: string,
-) {
-  const value = env?.[name];
-  if (typeof value === "string") return value.trim();
-  if (value !== undefined && Redacted.isRedacted(value)) return Redacted.value(value).trim();
-  return "";
-}
-
-function providerHome(
-  env: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>> | undefined,
-  name: "CLAUDE_CONFIG_DIR" | "CODEX_HOME",
-) {
-  const home = process.env.HOME?.trim() || "";
-  const configured = envText(env, name);
-  if (configured) return expandHome(configured, home);
-  return `${home}/${name === "CLAUDE_CONFIG_DIR" ? ".claude" : ".codex"}`;
-}
-
 export function boatSshArgv(
   target: BoatRemoteSpawn,
   command: string,
@@ -88,19 +62,15 @@ export function boatSshArgv(
   options?: {
     readonly tty?: boolean;
     readonly cwd?: string;
-    readonly env?: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>>;
   },
 ): { readonly command: string; readonly args: Array<string> } {
   const launch = unwrapRemoteLaunch(command, args, options?.cwd);
   const remoteCwd = launch.cwd ?? target.remoteCwd;
-  const claudeHome = providerHome(options?.env, "CLAUDE_CONFIG_DIR");
-  const codexHome = providerHome(options?.env, "CODEX_HOME");
-  const remote = `cd -- ${posixQuote(remoteCwd)} && export CLAUDE_CONFIG_DIR=${posixQuote(claudeHome)} CODEX_HOME=${posixQuote(codexHome)} && exec ${[
-    launch.command,
-    ...launch.args,
-  ]
+  // A login shell loads Boat's sandbox sign-in. The Pi provider homes stay on the Pi.
+  const script = `cd -- ${posixQuote(remoteCwd)} && exec ${[launch.command, ...launch.args]
     .map(posixQuote)
     .join(" ")}`;
+  const remote = `bash -lc ${posixQuote(script)}`;
   return {
     command: "ssh",
     args: [
@@ -133,7 +103,7 @@ export function redirectNativeSpawn(
   command: string,
   args: ReadonlyArray<string>,
   cwd: string | undefined,
-  env?: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>>,
+  _env?: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>>,
 ): {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
@@ -143,10 +113,12 @@ export function redirectNativeSpawn(
   const remoteCwd = launchCwd(command, args, cwd);
   const target = boatRemoteSpawn(remoteCwd);
   if (target === undefined) return { command, args, cwd, redirected: false };
-  const ssh = boatSshArgv(target, command, args, {
-    ...(remoteCwd === undefined ? {} : { cwd: remoteCwd }),
-    ...(env === undefined ? {} : { env }),
-  });
+  const ssh = boatSshArgv(
+    target,
+    command,
+    args,
+    remoteCwd === undefined ? undefined : { cwd: remoteCwd },
+  );
   return { command: ssh.command, args: ssh.args, cwd: undefined, redirected: true };
 }
 
@@ -155,11 +127,12 @@ const redirectStandard = (command: ChildProcess.StandardCommand): ChildProcess.S
   const remoteCwd = launchCwd(command.command, args, command.options.cwd);
   const target = boatRemoteSpawn(remoteCwd);
   if (target === undefined) return command;
-  const env = command.options.env;
-  const ssh = boatSshArgv(target, command.command, args, {
-    ...(remoteCwd === undefined ? {} : { cwd: remoteCwd }),
-    ...(env === undefined ? {} : { env }),
-  });
+  const ssh = boatSshArgv(
+    target,
+    command.command,
+    args,
+    remoteCwd === undefined ? undefined : { cwd: remoteCwd },
+  );
   const {
     cwd: _cwd,
     shell: _shell,

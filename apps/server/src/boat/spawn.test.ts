@@ -48,24 +48,11 @@ describe("boat spawn", () => {
     expect(ssh.args).toContain("StrictHostKeyChecking=yes");
     expect(ssh.args).toContain("UserKnownHostsFile=/tmp/boat-known-hosts/bx_123");
     expect(ssh.args).toContain("HostKeyAlias=bx_123");
-    expect(remote).toContain("cd -- '/home/pi/project/src'");
-    expect(remote).toContain("export CLAUDE_CONFIG_DIR=");
-    expect(remote).toContain("CODEX_HOME=");
-    expect(remote).toContain("exec 'codex' 'app-server'");
+    expect(remote).toContain("bash -lc");
+    expect(remote).toContain("cd -- '\\''/home/pi/project/src'\\''");
+    expect(remote).toContain("exec '\\''codex'\\'' '\\''app-server'\\''");
     expect(remote).not.toContain("/home/pi/.local/bin/codex");
-    expect(remote).not.toContain("bash -lc");
-  });
-
-  it("keeps the Pi Claude and Codex homes on the VM", () => {
-    const ssh = boatSshArgv(target, "claude", ["--print"], {
-      cwd: "/home/pi/project",
-      env: {
-        CLAUDE_CONFIG_DIR: "/home/pi/.t3/claude",
-        CODEX_HOME: "/home/pi/.t3/codex",
-      },
-    });
-    const remote = ssh.args.at(-1) ?? "";
-    expect(remote).toContain("CLAUDE_CONFIG_DIR='/home/pi/.t3/claude'");
-    expect(remote).toContain("CODEX_HOME='/home/pi/.t3/codex'");
+    expect(remote).not.toContain("CLAUDE_CONFIG_DIR=");
+    expect(remote).not.toContain("CODEX_HOME=");
   });
 });

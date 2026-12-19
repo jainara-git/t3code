@@ -1418,6 +1418,37 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
   );
 
   it.effect(
+    "resumeThread leaves a missing transcript to the CLI when the turn runs on Boat",
+    () => {
+      const previous = process.env.BOAT_API_KEY;
+      process.env.BOAT_API_KEY = "boat_test";
+      const restore = () => {
+        if (previous === undefined) delete process.env.BOAT_API_KEY;
+        else process.env.BOAT_API_KEY = previous;
+      };
+      return Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-boat-" });
+        const h = yield* makeClaudeHarness({
+          environment: { CLAUDE_CONFIG_DIR: configDir },
+          query: { sessionId: "native-thread-missing" },
+        });
+        const resumed = yield* h.runtime.resumeThread({
+          providerThread: {
+            ...h.providerThread,
+            nativeThreadRef: {
+              driver: ClaudeAdapter.CLAUDE_PROVIDER,
+              nativeId: "native-thread-missing",
+              strength: "strong",
+            },
+          },
+        });
+        assert.equal(resumed.nativeThreadRef?.nativeId, "native-thread-missing");
+      }).pipe(Effect.ensuring(Effect.sync(restore)), Effect.provide(layerAdapterTest));
+    },
+  );
+
+  it.effect(
     "a thread moved to an instance whose Claude home has no transcript for its session does not resume that session",
     () =>
       Effect.gen(function* () {
