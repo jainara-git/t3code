@@ -117,7 +117,13 @@ function shellQuote(value: string) {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-function sshArgs(session: BoatSshSession) {
+function sshUser(session: BoatSshSession) {
+  const user = session.access.sshUser;
+  if (!/^[a-z_][a-z0-9_-]*$/.test(user)) throw new Error("Boat SSH user is invalid");
+  return user;
+}
+
+function sshTransportArgs(session: BoatSshSession) {
   return [
     "-i",
     session.identityFile,
@@ -131,8 +137,11 @@ function sshArgs(session: BoatSshSession) {
     `HostKeyAlias=${session.sandboxId}`,
     "-p",
     String(session.access.port),
-    `${session.access.sshUser}@${session.access.host}`,
   ];
+}
+
+function sshArgs(session: BoatSshSession) {
+  return [...sshTransportArgs(session), `${sshUser(session)}@${session.access.host}`];
 }
 
 export function writeKnownHosts(stateDir: string, sandboxId: string, hostKey: string) {
@@ -144,11 +153,69 @@ export function writeKnownHosts(stateDir: string, sandboxId: string, hostKey: st
 }
 
 function rsyncRemote(session: BoatSshSession, remotePath: string) {
-  return `${session.access.sshUser}@${session.access.host}:${remotePath}`;
+  return `${sshUser(session)}@${session.access.host}:${remotePath}`;
+}
+
+function rsyncQuote(value: string) {
+  return /[^A-Za-z0-9_./:=+-]/.test(value) ? shellQuote(value) : value;
 }
 
 function rsyncSsh(session: BoatSshSession) {
-  return ["ssh", ...sshArgs(session)].map(shellQuote).join(" ");
+  // rsync appends the destination host itself. Putting user@host in -e makes ssh run the host as a command.
+  return ["ssh", ...sshTransportArgs(session)].map(rsyncQuote).join(" ");
+}
+
+async function sshChecked(
+  run: BoatCommandRunner,
+  session: BoatSshSession,
+  remote: string,
+  failure: string,
+) {
+  return runChecked(run, "ssh", [...sshArgs(session), "--", remote], failure);
+}
+
+export async function ensureSandboxTools(run: BoatCommandRunner, session: BoatSshSession) {
+  await sshChecked(
+    run,
+    session,
+    "command -v rsync >/dev/null || (sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rsync)",
+    "Could not install rsync on the Boat sandbox",
+  );
+}
+
+async function chownSandboxPath(
+  run: BoatCommandRunner,
+  session: BoatSshSession,
+  remotePath: string,
+) {
+  const user = sshUser(session);
+  await sshChecked(
+    run,
+    session,
+    `if sudo test -e ${shellQuote(remotePath)}; then sudo chown -R ${user}:${user} -- ${shellQuote(remotePath)}; fi`,
+    `Could not give the Boat user ${remotePath}`,
+  );
+}
+
+export async function installSandboxCodexAuth(
+  run: BoatCommandRunner,
+  session: BoatSshSession,
+  codexHomes: readonly string[],
+) {
+  if (codexHomes.length === 0) return;
+  const user = sshUser(session);
+  const copies = codexHomes
+    .map(
+      (home) =>
+        `sudo mkdir -p -- ${shellQuote(home)} && sudo cp -- /home/user/.codex/auth.json ${shellQuote(`${home}/auth.json`)} && sudo chown -R ${user}:${user} -- ${shellQuote(home)}`,
+    )
+    .join(" && ");
+  await sshChecked(
+    run,
+    session,
+    `if [ -f /home/user/.codex/auth.json ]; then ${copies}; fi`,
+    "Could not install the Boat Codex login",
+  );
 }
 
 async function remotePathKind(run: BoatCommandRunner, session: BoatSshSession, remotePath: string) {
@@ -205,6 +272,7 @@ export async function syncPathToSandbox(
     ],
     `Could not sync ${localPath} to the Boat sandbox`,
   );
+  await chownSandboxPath(run, session, localPath);
 }
 
 function boatTunnelArgv(session: BoatSshSession, port: number) {
@@ -222,21 +290,51 @@ export function startBoatTunnel(session: BoatSshSession, port: number) {
   const child = NodeChildProcess.spawn("ssh", boatTunnelArgv(session, port), {
     stdio: "ignore",
   });
+  child.on("error", () => {
+    child.kill("SIGTERM");
+  });
   return {
+    alive() {
+      return child.exitCode === null && child.signalCode === null;
+    },
     stop() {
       child.kill("SIGTERM");
     },
   };
 }
 
+export async function waitForBoatTunnel(
+  run: BoatCommandRunner,
+  session: BoatSshSession,
+  port: number,
+  sleep: (ms: number) => Promise<void>,
+) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const result = await run("ssh", [
+      ...sshArgs(session),
+      "--",
+      `bash -c ${shellQuote(`exec 3<>/dev/tcp/127.0.0.1/${port}`)}`,
+    ]);
+    if (result.code === 0) return;
+    await sleep(250);
+  }
+  throw new Error("Boat sandbox could not reach the T3 server");
+}
+
 export async function syncPathFromSandbox(
   run: BoatCommandRunner,
   session: BoatSshSession,
   localPath: string,
+  options?: { readonly optional?: boolean },
 ) {
-  NodeFS.mkdirSync(localPath, { recursive: true });
   const kind = await remotePathKind(run, session, localPath);
-  if (kind === "missing") throw new Error(`Boat sandbox is missing ${localPath}`);
+  if (kind === "missing") {
+    if (options?.optional) return;
+    throw new Error(`Boat sandbox is missing ${localPath}`);
+  }
+  await chownSandboxPath(run, session, localPath);
+  if (kind === "dir") NodeFS.mkdirSync(localPath, { recursive: true });
+  else NodeFS.mkdirSync(NodePath.dirname(localPath), { recursive: true });
   const source =
     kind === "dir" ? `${rsyncRemote(session, localPath)}/` : rsyncRemote(session, localPath);
   const destination = kind === "dir" ? `${localPath}/` : localPath;
