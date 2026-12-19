@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   CommandId,
   EnvironmentId,
@@ -38,6 +39,7 @@ import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import * as BoatRuntime from "../boat/runtime.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 const driver = ProviderDriverKind.make("codex");
@@ -621,5 +623,92 @@ it.effect("item, timeline and transcript reads carry a running command's live ou
     Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, {
       getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:live-output")),
     }),
+  );
+});
+
+it.effect("deleting a thread deletes its Boat sandbox", () => {
+  const projectId = ProjectId.make("project:thread-management:boat-delete");
+  const threadId = ThreadId.make("thread:thread-management:boat-delete");
+  vi.stubEnv("BOAT_API_KEY", "boat_test");
+  const deleted: string[] = [];
+  const deleteSandbox = vi.spyOn(BoatRuntime, "deleteThread").mockImplementation(async (id) => {
+    deleted.push(id);
+  });
+  const layer = makeLayer();
+
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId,
+      title: "Boat delete",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* threads.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make(`${threadId}:delete`),
+      threadId,
+    });
+    expect(deleted).toEqual([threadId]);
+    expect((yield* orchestrator.getThreadProjection(threadId)).thread.deletedAt).not.toBeNull();
+  }).pipe(
+    Effect.provide(layer),
+    Effect.ensuring(
+      Effect.sync(() => {
+        deleteSandbox.mockRestore();
+        vi.unstubAllEnvs();
+      }),
+    ),
+  );
+});
+
+it.effect("deleting a thread leaves Boat alone while Boat is disabled", () => {
+  const projectId = ProjectId.make("project:thread-management:boat-delete-off");
+  const threadId = ThreadId.make("thread:thread-management:boat-delete-off");
+  vi.stubEnv("BOAT_API_KEY", "");
+  const deleteSandbox = vi.spyOn(BoatRuntime, "deleteThread");
+  const layer = makeLayer();
+
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId,
+      title: "Boat delete disabled",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* threads.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make(`${threadId}:delete`),
+      threadId,
+    });
+    expect(deleteSandbox).not.toHaveBeenCalled();
+    expect((yield* orchestrator.getThreadProjection(threadId)).thread.deletedAt).not.toBeNull();
+  }).pipe(
+    Effect.provide(layer),
+    Effect.ensuring(
+      Effect.sync(() => {
+        deleteSandbox.mockRestore();
+        vi.unstubAllEnvs();
+      }),
+    ),
   );
 });

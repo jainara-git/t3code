@@ -82,3 +82,9 @@ Back up the private state database (including its conversation cache) and push i
 Boat [retains stopped disks for at least 14 days](https://docs.boat.dev/snapshots); after expiry
 the controller cannot recreate unpushed changes. Stopping is not deletion. Retire unwanted
 sandboxes explicitly in Boat. Starts and resumes count against [plan limits](https://docs.boat.dev/pricing).
+
+## Pi as a T3 host
+
+The Pi is a normal T3 server. Boat runs in the background. Enable Boat with `BOAT_API_KEY` and
+`BOAT_ENVIRONMENT`. On the Mac, open the regular T3 app and connect to the Pi as a normal T3
+host. Each thread's folder is copied to its VM and synced back.

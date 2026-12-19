@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import { supportsEnvChdir } from "@t3tools/shared/envTrampoline";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
+import { redirectNativeSpawn } from "../boat/spawn.ts";
 
 // Windows runs CreateProcess synchronously on the calling thread, and antivirus or a busy disk can
 // hold it for seconds; Linux's spawn waits for chdir and the PATH search, which a hung mount
@@ -545,10 +546,22 @@ export const spawnPiped = (
   args: ReadonlyArray<string>,
   options: Omit<NodeChildProcess.SpawnOptions, "stdio">,
 ) => {
-  const child = (sharedPool ??= new SpawnWorkerPool("win32")).spawn(command, args, {
-    ...options,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const redirected = redirectNativeSpawn(
+    command,
+    args,
+    typeof options.cwd === "string" ? options.cwd : undefined,
+  );
+  const { env, ...spawnOptions } = options;
+  const child = (sharedPool ??= new SpawnWorkerPool("win32")).spawn(
+    redirected.command,
+    redirected.args,
+    {
+      ...spawnOptions,
+      ...(redirected.redirected ? {} : { env }),
+      cwd: redirected.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
   // Windows has no process groups: ending only the CLI leaves its background shells running.
   child.killsTree = true;
   return child as WorkerChild & {

@@ -43,6 +43,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import * as EffectAcpErrors from "effect-acp/errors";
 
+import { boatEnabled, prepareTurn } from "../boat/runtime.ts";
 import * as ServerConfig from "../config.ts";
 import {
   CLAUDE_PROVIDER,
@@ -487,6 +488,7 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const serverConfig = yield* ServerConfig.ServerConfig;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1499,6 +1501,39 @@ export const layer: Layer.Layer<
             .getThreadRecords(threadId, ["checkpoints"], { checkpointIds: [checkpointId] })
             .pipe(Effect.orElseSucceed(() => ({ checkpoints: [] }))),
       );
+      if (boatEnabled()) {
+        const boatCwd =
+          projection.thread.worktreePath ??
+          (yield* projects
+            .get(projection.thread.projectId, { includeDeleted: true })
+            .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
+        if (boatCwd === undefined) {
+          return yield* new ProviderTurnStartError({
+            runId,
+            cause: `Thread ${threadId} has no workspace to prepare.`,
+          });
+        }
+        const prepared = yield* Effect.result(
+          Effect.tryPromise({
+            try: () =>
+              prepareTurn({
+                threadId,
+                cwd: boatCwd,
+                extraPaths: [serverConfig.attachmentsDir],
+              }),
+            catch: (cause) => new ProviderTurnStartError({ runId, cause }),
+          }),
+        );
+        if (prepared._tag === "Failure") {
+          if (input.willRetry === true) return yield* prepared.failure;
+          yield* settleStartFailure({
+            signal: "workspace-prepare-failure",
+            title: "Couldn't prepare thread workspace",
+            error: prepared.failure,
+          });
+          return;
+        }
+      }
       // Opening a session does not prompt the provider, so the workspace is still unchanged.
       const baseline = yield* runExecution.forkBaseline({
         appThread: projection.thread,

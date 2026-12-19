@@ -45,6 +45,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { boatEnabled, deleteThread } from "../boat/runtime.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
@@ -833,6 +834,17 @@ export const make = Effect.gen(function* () {
       { recentCommandRuns: { keepRunIds: [] }, runtimeRequestStatuses: ["pending"] },
     );
     if (projection.thread.deletedAt !== null || projection.thread.projectId !== input.projectId) {
+      if (boatEnabled() && projection.thread.projectId === input.projectId) {
+        yield* Effect.tryPromise({
+          try: () => deleteThread(threadId),
+          catch: (cause) =>
+            new ProjectOperationError({
+              operation: "delete-thread",
+              projectId: input.projectId,
+              cause,
+            }),
+        });
+      }
       return;
     }
     const command = {
@@ -866,6 +878,17 @@ export const make = Effect.gen(function* () {
       return yield* Effect.fail(
         committed.receipt.error ?? "Thread deletion was previously rejected.",
       );
+    }
+    if (boatEnabled()) {
+      yield* Effect.tryPromise({
+        try: () => deleteThread(threadId),
+        catch: (cause) =>
+          new ProjectOperationError({
+            operation: "delete-thread",
+            projectId: input.projectId,
+            cause,
+          }),
+      });
     }
   });
 

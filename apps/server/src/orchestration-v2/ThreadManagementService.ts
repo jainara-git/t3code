@@ -89,6 +89,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import { boatEnabled, deleteThread } from "../boat/runtime.ts";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
 
@@ -911,6 +912,18 @@ const make = Effect.gen(function* () {
     const result = ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
+      Effect.tap((response) => {
+        if (command.type !== "thread.delete" || !boatEnabled()) return Effect.void;
+        const threadIds = new Set<ThreadId>([command.threadId]);
+        for (const stored of response.storedEvents) {
+          if (stored.event.type === "thread.deleted") threadIds.add(stored.event.threadId);
+        }
+        return Effect.forEach(
+          threadIds,
+          (threadId) => Effect.promise(() => deleteThread(threadId)),
+          { discard: true },
+        );
+      }),
     );
     if (!observe || command.type !== "thread.visit" || !command.opened) return result;
     return result.pipe(

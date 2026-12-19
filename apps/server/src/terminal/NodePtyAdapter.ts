@@ -11,6 +11,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 
+import { boatRemoteSpawn, boatSshArgv } from "../boat/spawn.ts";
+
 export class NodePtyModuleLoadError extends Schema.TaggedError<NodePtyModuleLoadError>()(
   "NodePtyModuleLoadError",
   {
@@ -356,13 +358,25 @@ const make = Effect.fn("NodePtyAdapter.make")(function* () {
           : input.env;
       const ptyProcess = yield* Effect.try({
         try: () => {
-          const nativeProcess = nodePty.spawn(input.shell, input.args ?? [], {
-            cwd: input.cwd,
-            cols: input.cols,
-            rows: input.rows,
-            env,
-            name: "xterm-256color",
-          });
+          const remote = boatRemoteSpawn(input.cwd);
+          const ssh =
+            remote === undefined
+              ? undefined
+              : boatSshArgv(remote, input.shell, input.args ?? [], {
+                  tty: true,
+                  cwd: input.cwd,
+                });
+          const nativeProcess = nodePty.spawn(
+            ssh?.command ?? input.shell,
+            ssh?.args ?? input.args ?? [],
+            {
+              ...(ssh === undefined ? { cwd: input.cwd } : {}),
+              cols: input.cols,
+              rows: input.rows,
+              env: ssh === undefined ? env : process.env,
+              name: "xterm-256color",
+            },
+          );
           return { nativeProcess, process: new NodePtyProcess(nativeProcess, platform) };
         },
         catch: (cause) =>

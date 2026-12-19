@@ -10,6 +10,8 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { redirectNativeSpawn } from "../boat/spawn.ts";
+
 export interface LaunchOptions {
   readonly cwd?: string | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
@@ -25,8 +27,16 @@ export type Spawn = (
   options: LaunchOptions,
 ) => NodeChildProcess.ChildProcess | LaunchedChild;
 
-export const spawnNative: Spawn = (command, args, options) =>
-  NodeChildProcess.spawn(command, args, { ...options, stdio: [...options.stdio] });
+export const spawnNative: Spawn = (command, args, options) => {
+  const redirected = redirectNativeSpawn(command, args, options.cwd);
+  const { env, ...rest } = options;
+  return NodeChildProcess.spawn(redirected.command, redirected.args, {
+    ...rest,
+    ...(redirected.redirected ? {} : { env }),
+    cwd: redirected.cwd,
+    stdio: [...options.stdio],
+  });
+};
 
 // Effect reports a signal exit only as this message.
 const SIGNAL_EXIT = /receipt of signal: '(SIG[A-Z0-9]+)'/;
