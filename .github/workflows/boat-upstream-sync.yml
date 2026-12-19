@@ -66,6 +66,8 @@ jobs:
           fi
 
           git config --local core.hooksPath /dev/null
+          # persist-credentials is false, so origin needs the job token again.
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: bearer ${GH_TOKEN}"
           git remote add upstream https://github.com/pingdotgg/t3code.git
           git fetch --no-tags --no-recurse-submodules upstream main
 
