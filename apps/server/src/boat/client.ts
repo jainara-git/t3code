@@ -23,7 +23,7 @@ export interface BoatSshAccess {
   readonly sshUser: string;
   readonly host: string;
   readonly port: number;
-  readonly hostKey: string;
+  readonly hostKey: string | undefined;
 }
 
 export type BoatFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -92,8 +92,7 @@ function sshAccessOf(body: unknown): BoatSshAccess {
   const top = record(body);
   if (!top) throw new Error("Boat returned no SSH access");
   const sshUser = typeof top.sshUser === "string" && top.sshUser ? top.sshUser : "user";
-  const hostKey = typeof top.hostKey === "string" ? top.hostKey : "";
-  if (!hostKey) throw new Error("Boat returned no SSH host key");
+  const hostKey = typeof top.hostKey === "string" && top.hostKey ? top.hostKey : undefined;
   if (typeof top.sshEndpoint === "string" && top.sshEndpoint) {
     const endpoint = parseEndpoint(top.sshEndpoint);
     return { sshUser, host: endpoint.host, port: endpoint.port, hostKey };

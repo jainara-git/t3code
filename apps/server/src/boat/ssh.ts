@@ -69,6 +69,33 @@ async function runChecked(
   return result;
 }
 
+function hostKeyFromScan(stdout: string) {
+  const keys: string[] = [];
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const parts = trimmed.split(/\s+/);
+    if (parts.length >= 3 && parts[1] && parts[2]) keys.push(`${parts[1]} ${parts[2]}`);
+  }
+  return keys.find((key) => key.startsWith("ssh-ed25519 ")) ?? keys[0];
+}
+
+export async function scanHostKey(
+  run: BoatCommandRunner,
+  host: string,
+  port: number,
+): Promise<string> {
+  const result = await runChecked(
+    run,
+    "ssh-keyscan",
+    ["-p", String(port), "-T", "5", host],
+    "Could not scan the Boat SSH host key",
+  );
+  const hostKey = hostKeyFromScan(result.stdout);
+  if (!hostKey) throw new Error("ssh-keyscan returned no Boat host key");
+  return hostKey;
+}
+
 export async function ensureBoatKey(stateDir: string, run: BoatCommandRunner) {
   NodeFS.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const paths = boatKeyPaths(stateDir);

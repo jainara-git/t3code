@@ -36,7 +36,7 @@ function writeDummyKey(stateDir: string) {
   );
 }
 
-function harness(options?: { enabled?: boolean; now?: () => number }) {
+function harness(options?: { enabled?: boolean; now?: () => number; hostKey?: string }) {
   const stateDir = tempDir();
   const cwd = NodePath.join(stateDir, "project");
   NodeFS.mkdirSync(cwd);
@@ -78,9 +78,12 @@ function harness(options?: { enabled?: boolean; now?: () => number }) {
     if (method === "PATCH" && !action) return json({ sandbox });
     if (method === "POST" && action === "sshkey") {
       return json({
+        ok: true,
+        type: "ssh_key.configured",
+        success: true,
         sshUser: "user",
         machineIp: "203.0.113.10",
-        hostKey: "ssh-ed25519 AAAHOST",
+        ...(options?.hostKey ? { hostKey: options.hostKey } : {}),
       });
     }
     if (method === "DELETE" && !action) {
@@ -95,12 +98,14 @@ function harness(options?: { enabled?: boolean; now?: () => number }) {
     if (command === "ssh" && args.some((arg) => arg.includes("sudo test -d"))) {
       return { code: 0, stdout: "dir\n", stderr: "" };
     }
+    if (command === "ssh-keyscan") {
+      return { code: 0, stdout: "203.0.113.10 ssh-ed25519 AAASCAN\n", stderr: "" };
+    }
     return { code: 0, stdout: "", stderr: "" };
   };
 
   const runtime = createBoatRuntime({
     stateDir,
-    dbPath: NodePath.join(stateDir, "boat.sqlite"),
     fetch: fetchImpl,
     run,
     sleep: async () => {},
@@ -152,7 +157,10 @@ describe("boat runtime", () => {
       visibility: "private",
     });
     expect(box.calls.some((call) => call.url.endsWith("/sshkey"))).toBe(true);
+    expect(box.commands.some((entry) => entry.command === "ssh-keyscan")).toBe(true);
     expect(box.commands.some((entry) => entry.command === "rsync")).toBe(true);
+    expect(NodeFS.existsSync(NodePath.join(box.stateDir, "boat.sqlite"))).toBe(true);
+    expect(NodeFS.existsSync(NodePath.join(box.stateDir, "statev2.sqlite"))).toBe(false);
   });
 
   it("resumes the same sandbox id on the second turn", async () => {
@@ -160,6 +168,7 @@ describe("boat runtime", () => {
     const box = harness({ now: () => now });
     const runtime = track(box.runtime);
     await runtime.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
+    await runtime.finishTurn({ threadId: "thread-1", cwd: box.cwd });
     const created = [...box.sandboxes.values()][0];
     if (!created) throw new Error("missing sandbox");
     now += 180_000;
@@ -218,5 +227,79 @@ describe("boat runtime", () => {
     );
     expect(creates).toHaveLength(1);
     expect(box.sandboxes.get(created.id)?.state).toBe("cancelled");
+  });
+
+  it("pins a scanned host key when Boat omits hostKey", async () => {
+    const box = harness();
+    const runtime = track(box.runtime);
+    await runtime.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
+    const scan = box.commands.find((entry) => entry.command === "ssh-keyscan");
+    expect(scan?.args).toEqual(["-p", "22", "-T", "5", "203.0.113.10"]);
+    const knownHosts = NodeFS.readFileSync(
+      NodePath.join(box.stateDir, "boat-known-hosts", [...box.sandboxes.keys()][0] ?? ""),
+      "utf8",
+    );
+    expect(knownHosts).toContain("ssh-ed25519 AAASCAN");
+  });
+
+  it("pins the Boat host key when the SSH response includes one", async () => {
+    const box = harness({ hostKey: "ssh-ed25519 AAAHOST" });
+    const runtime = track(box.runtime);
+    await runtime.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
+    expect(box.commands.some((entry) => entry.command === "ssh-keyscan")).toBe(false);
+    const knownHosts = NodeFS.readFileSync(
+      NodePath.join(box.stateDir, "boat-known-hosts", [...box.sandboxes.keys()][0] ?? ""),
+      "utf8",
+    );
+    expect(knownHosts).toContain("ssh-ed25519 AAAHOST");
+  });
+
+  it("returns a remote spawn target only while the turn is active", async () => {
+    const box = harness();
+    const runtime = track(box.runtime);
+    const nested = NodePath.join(box.cwd, "src");
+    expect(runtime.remoteSpawnTarget(box.cwd)).toBeUndefined();
+    await runtime.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
+    expect(runtime.remoteSpawnTarget(nested)).toEqual({
+      host: "203.0.113.10",
+      port: 22,
+      user: "user",
+      keyPath: NodePath.join(box.stateDir, "boat_ed25519"),
+      knownHostsFile: NodePath.join(
+        box.stateDir,
+        "boat-known-hosts",
+        [...box.sandboxes.keys()][0] ?? "",
+      ),
+      remoteCwd: box.cwd,
+    });
+    await runtime.finishTurn({ threadId: "thread-1", cwd: box.cwd });
+    expect(runtime.remoteSpawnTarget(box.cwd)).toBeUndefined();
+  });
+
+  it("does not stop a sandbox while its turn is active", async () => {
+    let now = 1_000_000;
+    const box = harness({ now: () => now });
+    const runtime = track(box.runtime);
+    await runtime.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
+    const created = [...box.sandboxes.values()][0];
+    if (!created) throw new Error("missing sandbox");
+    now += 180_000;
+    await runtime.sweepIdle();
+    expect(created.state).toBe("ready");
+    expect(box.calls.some((call) => call.url.endsWith("/stop"))).toBe(false);
+    await runtime.finishTurn({ threadId: "thread-1", cwd: box.cwd });
+    now += 180_000;
+    await runtime.sweepIdle();
+    expect(created.state).toBe("archived");
+  });
+
+  it("treats finishTurn as a no-op when the thread has no sandbox row", async () => {
+    const box = harness();
+    const runtime = track(box.runtime);
+    await expect(
+      runtime.finishTurn({ threadId: "missing-thread", cwd: box.cwd }),
+    ).resolves.toBeUndefined();
+    expect(box.calls).toEqual([]);
+    expect(box.commands).toEqual([]);
   });
 });

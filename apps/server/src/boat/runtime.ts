@@ -5,15 +5,17 @@ import * as Effect from "effect/Effect";
 
 import { createBoatClient, type BoatClient, type BoatFetch, type BoatSandbox } from "./client.ts";
 import {
+  boatKeyPaths,
   defaultBoatRunner,
   ensureBoatKey,
+  scanHostKey,
   syncPathFromSandbox,
   syncPathToSandbox,
   writeKnownHosts,
   type BoatCommandRunner,
   type BoatSshSession,
 } from "./ssh.ts";
-import { openBoatStore } from "./store.ts";
+import { openBoatStore, type BoatThreadRow } from "./store.ts";
 
 const IDLE_MS = 180_000;
 const READY = new Set(["ready", "idle", "running"]);
@@ -42,11 +44,21 @@ export interface BoatRuntimeOptions {
   readonly env?: NodeJS.Dict<string>;
 }
 
+export interface RemoteSpawnTarget {
+  readonly host: string;
+  readonly port: number;
+  readonly user: string;
+  readonly keyPath: string;
+  readonly knownHostsFile: string;
+  readonly remoteCwd: string;
+}
+
 export interface BoatRuntime {
   prepareTurn(input: PrepareTurnInput): Promise<void>;
   finishTurn(input: FinishTurnInput): Promise<void>;
   deleteThread(threadId: string): Promise<void>;
   sweepIdle(): Promise<void>;
+  remoteSpawnTarget(cwd: string): RemoteSpawnTarget | undefined;
   close(): void;
 }
 
@@ -67,6 +79,9 @@ function disabledRuntime(): BoatRuntime {
     async finishTurn() {},
     async deleteThread() {},
     async sweepIdle() {},
+    remoteSpawnTarget() {
+      return undefined;
+    },
     close() {},
   };
 }
@@ -86,6 +101,13 @@ function withLock() {
     });
     return current;
   };
+}
+
+function cwdInside(workspace: string, cwd: string) {
+  if (!workspace) return false;
+  const root = NodePath.resolve(workspace);
+  const target = NodePath.resolve(cwd);
+  return target === root || target.startsWith(`${root}${NodePath.sep}`);
 }
 
 async function waitUntilReady(
@@ -141,17 +163,41 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
     sleep,
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
+  // Keep Boat's map out of the T3 server database (`statev2.sqlite`).
   const store = openBoatStore(options.dbPath ?? NodePath.join(options.stateDir, "boat.sqlite"));
   const lock = withLock();
   const environment = environmentName(env);
+  const keyPath = boatKeyPaths(options.stateDir).privateKey;
+
+  function rowPatch(
+    threadId: string,
+    sandboxId: string,
+    cwd: string,
+    busy: boolean,
+    session?: BoatSshSession,
+    previous?: BoatThreadRow,
+  ): BoatThreadRow {
+    return {
+      threadId,
+      sandboxId,
+      activityAt: now(),
+      cwd,
+      busy,
+      sshHost: session?.access.host ?? previous?.sshHost,
+      sshPort: session?.access.port ?? previous?.sshPort,
+      sshUser: session?.access.sshUser ?? previous?.sshUser,
+      knownHostsFile: session?.knownHostsFile ?? previous?.knownHostsFile,
+    };
+  }
 
   async function connect(sandboxId: string): Promise<BoatSshSession> {
     const key = await ensureBoatKey(options.stateDir, run);
     const access = await client.sshKey(sandboxId, key.publicKey);
+    const hostKey = access.hostKey ?? (await scanHostKey(run, access.host, access.port));
     return {
-      access,
+      access: { ...access, hostKey },
       identityFile: key.privateKey,
-      knownHostsFile: writeKnownHosts(options.stateDir, sandboxId, access.hostKey),
+      knownHostsFile: writeKnownHosts(options.stateDir, sandboxId, hostKey),
       sandboxId,
     };
   }
@@ -163,38 +209,38 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
         let sandbox: BoatSandbox;
         if (!existing) {
           sandbox = await client.create(environment, input.threadId);
-          store.save({
-            threadId: input.threadId,
-            sandboxId: sandbox.id,
-            activityAt: now(),
-          });
+          store.save(rowPatch(input.threadId, sandbox.id, input.cwd, true));
         } else {
+          store.save(
+            rowPatch(input.threadId, existing.sandboxId, input.cwd, true, undefined, existing),
+          );
           sandbox = await requireSandbox(client, existing.sandboxId);
         }
-        sandbox = await ensureAwake(client, sandbox, sleep);
-        await client.extend(sandbox.id);
-        const session = await connect(sandbox.id);
-        await syncPathToSandbox(run, session, input.cwd);
-        for (const extraPath of input.extraPaths) {
-          await syncPathToSandbox(run, session, extraPath);
+        try {
+          sandbox = await ensureAwake(client, sandbox, sleep);
+          await client.extend(sandbox.id);
+          const session = await connect(sandbox.id);
+          await syncPathToSandbox(run, session, input.cwd);
+          for (const extraPath of input.extraPaths) {
+            await syncPathToSandbox(run, session, extraPath);
+          }
+          store.save(rowPatch(input.threadId, sandbox.id, input.cwd, true, session));
+        } catch (error) {
+          const current = store.get(input.threadId);
+          if (current) store.touch(input.threadId, now(), false);
+          throw error;
         }
-        store.save({
-          threadId: input.threadId,
-          sandboxId: sandbox.id,
-          activityAt: now(),
-        });
       });
     },
     finishTurn(input) {
       return lock(input.threadId, async () => {
         const existing = store.get(input.threadId);
-        if (!existing)
-          throw new Error("Original sandbox unavailable; refusing to replace its disk");
+        if (!existing) return;
         const sandbox = await requireSandbox(client, existing.sandboxId);
         const awake = await ensureAwake(client, sandbox, sleep);
         const session = await connect(awake.id);
         await syncPathFromSandbox(run, session, input.cwd);
-        store.touch(input.threadId, now());
+        store.save(rowPatch(input.threadId, awake.id, existing.cwd || input.cwd, false, session));
       });
     },
     deleteThread(threadId) {
@@ -212,11 +258,33 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
         rows.map((row) =>
           lock(row.threadId, async () => {
             const current = store.get(row.threadId);
-            if (!current || current.activityAt > cutoff) return;
+            if (!current || current.busy || current.activityAt > cutoff) return;
             await client.stop(current.sandboxId);
           }),
         ),
       );
+    },
+    remoteSpawnTarget(cwd) {
+      const match = store
+        .list()
+        .filter((row) => row.busy && cwdInside(row.cwd, cwd))
+        .sort((left, right) => right.cwd.length - left.cwd.length)[0];
+      if (
+        !match?.sshHost ||
+        match.sshPort === undefined ||
+        !match.sshUser ||
+        !match.knownHostsFile
+      ) {
+        return undefined;
+      }
+      return {
+        host: match.sshHost,
+        port: match.sshPort,
+        user: match.sshUser,
+        keyPath,
+        knownHostsFile: match.knownHostsFile,
+        remoteCwd: NodePath.resolve(match.cwd),
+      };
     },
     close() {
       store.close();
@@ -249,4 +317,9 @@ export function deleteThread(threadId: string) {
 
 export function sweepIdle() {
   return activeRuntime().sweepIdle();
+}
+
+export function remoteSpawnTarget(cwd: string) {
+  if (!boatEnabled() || !configured) return undefined;
+  return configured.remoteSpawnTarget(cwd);
 }
