@@ -163,6 +163,21 @@ describe("boat runtime", () => {
     const remoteShell = rsync?.args[rsync.args.indexOf("-e") + 1] ?? "";
     expect(remoteShell.startsWith("ssh ")).toBe(true);
     expect(remoteShell).not.toContain("user@");
+    const codexHome = `${NodeOS.homedir()}/.codex/`;
+    const codexSync = box.commands.find(
+      (entry) => entry.command === "rsync" && entry.args.some((arg) => arg.endsWith(codexHome)),
+    );
+    expect(codexSync?.args).toContain("--exclude");
+    expect(codexSync?.args).toContain("sessions/");
+    const claudeHome = `${NodeOS.homedir()}/.claude/`;
+    const claudeSync = box.commands.find(
+      (entry) => entry.command === "rsync" && entry.args.some((arg) => arg.endsWith(claudeHome)),
+    );
+    expect(claudeSync?.args.includes("projects/")).toBe(false);
+    const projectSync = box.commands.find(
+      (entry) => entry.command === "rsync" && entry.args.includes(`${box.cwd}/`),
+    );
+    expect(projectSync?.args.includes("sessions/")).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(box.stateDir, "boat.sqlite"))).toBe(true);
     expect(NodeFS.existsSync(NodePath.join(box.stateDir, "statev2.sqlite"))).toBe(false);
   });

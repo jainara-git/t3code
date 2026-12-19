@@ -12,6 +12,7 @@ import {
   ensureBoatKey,
   ensureSandboxTools,
   installSandboxCodexAuth,
+  PROVIDER_HOME_EXCLUDES,
   scanHostKey,
   startBoatTunnel,
   syncPathFromSandbox,
@@ -312,7 +313,10 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
         if (sessionPath.endsWith(".claude.json")) continue;
         NodeFS.mkdirSync(sessionPath, { recursive: true });
       }
-      await syncPathToSandbox(run, session, sessionPath, { replace });
+      await syncPathToSandbox(run, session, sessionPath, {
+        replace,
+        excludes: PROVIDER_HOME_EXCLUDES,
+      });
     }
     await installSandboxCodexAuth(run, session, paths.codex);
   }
@@ -320,7 +324,10 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
   async function syncSessionsFromSandbox(session: BoatSshSession) {
     const paths = sessionPaths();
     for (const sessionPath of [...paths.claude, ...paths.codex, ...paths.files]) {
-      await syncPathFromSandbox(run, session, sessionPath, { optional: true });
+      await syncPathFromSandbox(run, session, sessionPath, {
+        optional: true,
+        excludes: PROVIDER_HOME_EXCLUDES,
+      });
     }
   }
 
