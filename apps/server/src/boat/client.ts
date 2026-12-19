@@ -29,7 +29,7 @@ export interface BoatSshAccess {
 export type BoatFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 // oxlint-disable-next-line effecttsgo/extends-native-error -- Callers classify Boat HTTP failures with instanceof.
-export class BoatHttpError extends Error {
+class BoatHttpError extends Error {
   readonly status: number;
   readonly code: string | undefined;
 

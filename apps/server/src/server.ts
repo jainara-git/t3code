@@ -56,7 +56,7 @@ import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as AsarSafeFileSystem from "./AsarSafeFileSystem.ts";
-import { boatEnabled, configureBoatRuntime, sweepIdle } from "./boat/runtime.ts";
+import { boatEnabled, configureBoatRuntime, sweepIdle, syncBusy } from "./boat/runtime.ts";
 import * as ProcessLauncher from "./process/ProcessLauncher.ts";
 import * as SpawnWorker from "./process/SpawnWorker.ts";
 import * as NodePtyAdapter from "./terminal/NodePtyAdapter.ts";
@@ -1461,11 +1461,17 @@ const layerMakeServer = Layer.unwrap(
         Effect.gen(function* () {
           if (!boatEnabled()) return;
           const config = yield* ServerConfig.ServerConfig;
-          configureBoatRuntime({ stateDir: config.stateDir });
+          configureBoatRuntime({ stateDir: config.stateDir, port: config.port });
           yield* Effect.forkScoped(
             Effect.promise(() => sweepIdle()).pipe(
               Effect.catchCause((cause) => Effect.logWarning("Boat idle sweep failed", cause)),
               Effect.repeat(Schedule.spaced("30 seconds")),
+            ),
+          );
+          yield* Effect.forkScoped(
+            Effect.promise(() => syncBusy()).pipe(
+              Effect.catchCause((cause) => Effect.logWarning("Boat workspace sync failed", cause)),
+              Effect.repeat(Schedule.spaced("2 seconds")),
             ),
           );
         }),

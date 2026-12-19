@@ -9,6 +9,7 @@ import {
   defaultBoatRunner,
   ensureBoatKey,
   scanHostKey,
+  startBoatTunnel,
   syncPathFromSandbox,
   syncPathToSandbox,
   writeKnownHosts,
@@ -37,11 +38,18 @@ export interface FinishTurnInput {
 export interface BoatRuntimeOptions {
   readonly stateDir: string;
   readonly dbPath?: string;
+  readonly port?: number;
   readonly fetch?: BoatFetch;
   readonly run?: BoatCommandRunner;
   readonly now?: () => number;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly env?: NodeJS.Dict<string>;
+  readonly tunnel?: (
+    session: BoatSshSession,
+    port: number,
+  ) => {
+    stop(): void;
+  };
 }
 
 export interface RemoteSpawnTarget {
@@ -58,6 +66,7 @@ export interface BoatRuntime {
   finishTurn(input: FinishTurnInput): Promise<void>;
   deleteThread(threadId: string): Promise<void>;
   sweepIdle(): Promise<void>;
+  syncBusy(): Promise<void>;
   remoteSpawnTarget(cwd: string): RemoteSpawnTarget | undefined;
   close(): void;
 }
@@ -79,6 +88,7 @@ function disabledRuntime(): BoatRuntime {
     async finishTurn() {},
     async deleteThread() {},
     async sweepIdle() {},
+    async syncBusy() {},
     remoteSpawnTarget() {
       return undefined;
     },
@@ -168,6 +178,24 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
   const lock = withLock();
   const environment = environmentName(env);
   const keyPath = boatKeyPaths(options.stateDir).privateKey;
+  const tunnels = new Map<string, { stop(): void }>();
+  const startTunnel = options.tunnel ?? startBoatTunnel;
+
+  function workspaceRows(cwd: string) {
+    const root = NodePath.resolve(cwd);
+    return store.list().filter((row) => NodePath.resolve(row.cwd) === root);
+  }
+
+  function stopTunnel(sandboxId: string) {
+    tunnels.get(sandboxId)?.stop();
+    tunnels.delete(sandboxId);
+  }
+
+  function ensureTunnel(session: BoatSshSession) {
+    const port = options.port;
+    if (port === undefined || port <= 0 || tunnels.has(session.sandboxId)) return;
+    tunnels.set(session.sandboxId, startTunnel(session, port));
+  }
 
   function rowPatch(
     threadId: string,
@@ -204,27 +232,32 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
 
   return {
     prepareTurn(input) {
-      return lock(input.threadId, async () => {
+      const cwd = NodePath.resolve(input.cwd);
+      return lock(cwd, async () => {
         const existing = store.get(input.threadId);
+        const peer = workspaceRows(cwd).find((row) => row.sandboxId.length > 0);
+        const sandboxId = existing?.sandboxId ?? peer?.sandboxId;
+        const workspaceBusy = workspaceRows(cwd).some(
+          (row) => row.busy && row.threadId !== input.threadId,
+        );
         let sandbox: BoatSandbox;
-        if (!existing) {
+        if (!sandboxId) {
           sandbox = await client.create(environment, input.threadId);
-          store.save(rowPatch(input.threadId, sandbox.id, input.cwd, true));
+          store.save(rowPatch(input.threadId, sandbox.id, cwd, true));
         } else {
-          store.save(
-            rowPatch(input.threadId, existing.sandboxId, input.cwd, true, undefined, existing),
-          );
-          sandbox = await requireSandbox(client, existing.sandboxId);
+          store.save(rowPatch(input.threadId, sandboxId, cwd, true, undefined, existing ?? peer));
+          sandbox = await requireSandbox(client, sandboxId);
         }
         try {
           sandbox = await ensureAwake(client, sandbox, sleep);
           await client.extend(sandbox.id);
           const session = await connect(sandbox.id);
-          await syncPathToSandbox(run, session, input.cwd);
+          if (!workspaceBusy) await syncPathToSandbox(run, session, cwd);
           for (const extraPath of input.extraPaths) {
-            await syncPathToSandbox(run, session, extraPath);
+            await syncPathToSandbox(run, session, extraPath, { replace: !workspaceBusy });
           }
-          store.save(rowPatch(input.threadId, sandbox.id, input.cwd, true, session));
+          ensureTunnel(session);
+          store.save(rowPatch(input.threadId, sandbox.id, cwd, true, session));
         } catch (error) {
           const current = store.get(input.threadId);
           if (current) store.touch(input.threadId, now(), false);
@@ -233,33 +266,66 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
       });
     },
     finishTurn(input) {
-      return lock(input.threadId, async () => {
-        const existing = store.get(input.threadId);
-        if (!existing) return;
-        const sandbox = await requireSandbox(client, existing.sandboxId);
+      const existing = store.get(input.threadId);
+      if (!existing) return Promise.resolve();
+      const cwd = NodePath.resolve(existing.cwd || input.cwd);
+      return lock(cwd, async () => {
+        const current = store.get(input.threadId);
+        if (!current) return;
+        const sandbox = await requireSandbox(client, current.sandboxId);
         const awake = await ensureAwake(client, sandbox, sleep);
         const session = await connect(awake.id);
-        await syncPathFromSandbox(run, session, input.cwd);
-        store.save(rowPatch(input.threadId, awake.id, existing.cwd || input.cwd, false, session));
+        await syncPathFromSandbox(run, session, cwd);
+        store.save(rowPatch(input.threadId, awake.id, cwd, false, session));
       });
     },
     deleteThread(threadId) {
-      return lock(threadId, async () => {
-        const existing = store.get(threadId);
-        if (!existing) return;
-        await client.delete(existing.sandboxId);
+      const existing = store.get(threadId);
+      if (!existing) return Promise.resolve();
+      return lock(NodePath.resolve(existing.cwd), async () => {
+        const current = store.get(threadId);
+        if (!current) return;
         store.delete(threadId);
+        const shared = store.list().some((row) => row.sandboxId === current.sandboxId);
+        if (shared) return;
+        stopTunnel(current.sandboxId);
+        await client.delete(current.sandboxId);
       });
     },
     async sweepIdle() {
       const cutoff = now() - IDLE_MS;
-      const rows = store.list();
+      const sandboxes = new Map<string, BoatThreadRow[]>();
+      for (const row of store.list()) {
+        const group = sandboxes.get(row.sandboxId) ?? [];
+        group.push(row);
+        sandboxes.set(row.sandboxId, group);
+      }
       await Promise.all(
-        rows.map((row) =>
-          lock(row.threadId, async () => {
-            const current = store.get(row.threadId);
-            if (!current || current.busy || current.activityAt > cutoff) return;
-            await client.stop(current.sandboxId);
+        [...sandboxes.entries()].map(([sandboxId, rows]) =>
+          lock(NodePath.resolve(rows[0]?.cwd ?? sandboxId), async () => {
+            const current = store.list().filter((row) => row.sandboxId === sandboxId);
+            if (current.length === 0 || current.some((row) => row.busy)) return;
+            if (current.some((row) => row.activityAt > cutoff)) return;
+            stopTunnel(sandboxId);
+            await client.stop(sandboxId);
+          }),
+        ),
+      );
+    },
+    async syncBusy() {
+      const busy = new Map<string, string>();
+      for (const row of store.list()) {
+        if (row.busy) busy.set(row.sandboxId, NodePath.resolve(row.cwd));
+      }
+      await Promise.all(
+        [...busy.entries()].map(([sandboxId, cwd]) =>
+          lock(cwd, async () => {
+            const current = store.list().find((row) => row.sandboxId === sandboxId && row.busy);
+            if (!current) return;
+            const sandbox = await requireSandbox(client, sandboxId);
+            if (!READY.has(sandbox.state)) return;
+            const session = await connect(sandboxId);
+            await syncPathFromSandbox(run, session, cwd);
           }),
         ),
       );
@@ -287,6 +353,7 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
       };
     },
     close() {
+      for (const sandboxId of tunnels.keys()) stopTunnel(sandboxId);
       store.close();
     },
   };
@@ -317,6 +384,10 @@ export function deleteThread(threadId: string) {
 
 export function sweepIdle() {
   return activeRuntime().sweepIdle();
+}
+
+export function syncBusy() {
+  return activeRuntime().syncBusy();
 }
 
 export function remoteSpawnTarget(cwd: string) {

@@ -14,8 +14,39 @@ const pathBasename = (value: string) => {
   return parts[parts.length - 1] || value;
 };
 
-const remoteCommandName = (command: string) =>
-  command.startsWith("/") ? pathBasename(command) : command;
+const isShell = (command: string) => {
+  const name = pathBasename(command);
+  return name === "sh" || name === "bash";
+};
+
+export interface RemoteLaunch {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly cwd: string | undefined;
+}
+
+/** Peel T3's Pi-only launch wrappers so the VM runs the provider binary itself. */
+export function unwrapRemoteLaunch(
+  command: string,
+  args: ReadonlyArray<string>,
+  cwd: string | undefined,
+): RemoteLaunch {
+  if (isShell(command) && args[0] === "-c" && args[2] === "t3-claude" && args[3] && args[4]) {
+    return unwrapRemoteLaunch(args[4], args.slice(5), args[3]);
+  }
+  if (isShell(command) && args[0] === "-c" && args[2] === "t3-agent") {
+    const separator = args.indexOf("--");
+    if (separator !== -1 && args[separator + 1]) {
+      return unwrapRemoteLaunch(args[separator + 1] ?? "", args.slice(separator + 2), cwd);
+    }
+    if (args[3]) return unwrapRemoteLaunch(args[3], args.slice(4), cwd);
+  }
+  return {
+    command: command.startsWith("/") ? pathBasename(command) : command,
+    args,
+    cwd,
+  };
+}
 
 export type BoatRemoteSpawn = NonNullable<ReturnType<typeof remoteSpawnTarget>>;
 
@@ -28,12 +59,11 @@ export function boatSshArgv(
   target: BoatRemoteSpawn,
   command: string,
   args: ReadonlyArray<string>,
-  options?: { readonly tty?: boolean },
+  options?: { readonly tty?: boolean; readonly cwd?: string },
 ): { readonly command: string; readonly args: Array<string> } {
-  const remote = `cd -- ${posixQuote(target.remoteCwd)} && exec ${[
-    remoteCommandName(command),
-    ...args,
-  ]
+  const launch = unwrapRemoteLaunch(command, args, options?.cwd);
+  const remoteCwd = launch.cwd ?? target.remoteCwd;
+  const remote = `cd -- ${posixQuote(remoteCwd)} && exec ${[launch.command, ...launch.args]
     .map(posixQuote)
     .join(" ")}`;
   return {
@@ -55,9 +85,13 @@ export function boatSshArgv(
       `HostKeyAlias=${pathBasename(target.knownHostsFile)}`,
       ...(options?.tty === true ? ["-t"] : []),
       `${target.user}@${target.host}`,
-      `bash -lc ${posixQuote(remote)}`,
+      remote,
     ],
   };
+}
+
+function launchCwd(command: string, args: ReadonlyArray<string>, cwd: string | undefined) {
+  return unwrapRemoteLaunch(command, args, cwd).cwd;
 }
 
 export function redirectNativeSpawn(
@@ -70,16 +104,29 @@ export function redirectNativeSpawn(
   readonly cwd: string | undefined;
   readonly redirected: boolean;
 } {
-  const target = boatRemoteSpawn(cwd);
+  const remoteCwd = launchCwd(command, args, cwd);
+  const target = boatRemoteSpawn(remoteCwd);
   if (target === undefined) return { command, args, cwd, redirected: false };
-  const ssh = boatSshArgv(target, command, args);
+  const ssh = boatSshArgv(
+    target,
+    command,
+    args,
+    remoteCwd === undefined ? undefined : { cwd: remoteCwd },
+  );
   return { command: ssh.command, args: ssh.args, cwd: undefined, redirected: true };
 }
 
 const redirectStandard = (command: ChildProcess.StandardCommand): ChildProcess.StandardCommand => {
-  const target = boatRemoteSpawn(command.options.cwd);
+  const args = command.args.map(word);
+  const remoteCwd = launchCwd(command.command, args, command.options.cwd);
+  const target = boatRemoteSpawn(remoteCwd);
   if (target === undefined) return command;
-  const ssh = boatSshArgv(target, command.command, command.args.map(word));
+  const ssh = boatSshArgv(
+    target,
+    command.command,
+    args,
+    remoteCwd === undefined ? undefined : { cwd: remoteCwd },
+  );
   const {
     cwd: _cwd,
     shell: _shell,
@@ -90,7 +137,7 @@ const redirectStandard = (command: ChildProcess.StandardCommand): ChildProcess.S
   return ChildProcess.make(ssh.command, ssh.args, options);
 };
 
-export function redirectCommand(command: ChildProcess.Command): ChildProcess.Command {
+function redirectCommand(command: ChildProcess.Command): ChildProcess.Command {
   if (!boatEnabled()) return command;
   if (ChildProcess.isStandardCommand(command)) return redirectStandard(command);
   return ChildProcess.pipeTo(

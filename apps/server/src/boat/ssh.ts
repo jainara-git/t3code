@@ -170,6 +170,7 @@ export async function syncPathToSandbox(
   run: BoatCommandRunner,
   session: BoatSshSession,
   localPath: string,
+  options?: { readonly replace?: boolean },
 ) {
   const stat = NodeFS.statSync(localPath);
   await runChecked(
@@ -188,12 +189,44 @@ export async function syncPathToSandbox(
   const destination = stat.isDirectory()
     ? `${rsyncRemote(session, localPath)}/`
     : rsyncRemote(session, localPath);
+  const replace = options?.replace !== false;
   await runChecked(
     run,
     "rsync",
-    ["-az", "--delete", "--rsync-path", "sudo rsync", "-e", rsyncSsh(session), source, destination],
+    [
+      "-az",
+      ...(replace ? ["--delete"] : []),
+      "--rsync-path",
+      "sudo rsync",
+      "-e",
+      rsyncSsh(session),
+      source,
+      destination,
+    ],
     `Could not sync ${localPath} to the Boat sandbox`,
   );
+}
+
+function boatTunnelArgv(session: BoatSshSession, port: number) {
+  return [
+    ...sshArgs(session),
+    "-N",
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-R",
+    `127.0.0.1:${port}:127.0.0.1:${port}`,
+  ];
+}
+
+export function startBoatTunnel(session: BoatSshSession, port: number) {
+  const child = NodeChildProcess.spawn("ssh", boatTunnelArgv(session, port), {
+    stdio: "ignore",
+  });
+  return {
+    stop() {
+      child.kill("SIGTERM");
+    },
+  };
 }
 
 export async function syncPathFromSandbox(

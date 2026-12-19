@@ -2271,6 +2271,7 @@ export const layerAppServerClientFactory: Layer.Layer<
           args,
           env: environment,
           threadId: input.threadId,
+          ...(input.runtimePolicy.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
         }).pipe(Effect.provideService(AgentScope, agentScope));
         // Finalizers run in reverse order: reap detached work after terminating the app-server.
         if (unit !== undefined) yield* Scope.addFinalizer(scope, agentScope.stop(unit));

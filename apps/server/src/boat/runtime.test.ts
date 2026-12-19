@@ -293,6 +293,38 @@ describe("boat runtime", () => {
     expect(created.state).toBe("archived");
   });
 
+  it("reuses one sandbox for threads that share a folder", async () => {
+    const box = harness();
+    const runtime = track(box.runtime);
+    await runtime.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
+    const uploads = box.commands.filter((entry) => entry.command === "rsync").length;
+    await runtime.prepareTurn({ threadId: "thread-2", cwd: box.cwd, extraPaths: [] });
+    const creates = box.calls.filter(
+      (call) => call.method === "POST" && call.url.endsWith("/sandboxes"),
+    );
+    expect(creates).toHaveLength(1);
+    expect(box.commands.filter((entry) => entry.command === "rsync")).toHaveLength(uploads);
+    expect(runtime.remoteSpawnTarget(box.cwd)?.host).toBe("203.0.113.10");
+    await runtime.finishTurn({ threadId: "thread-1", cwd: box.cwd });
+    expect(runtime.remoteSpawnTarget(box.cwd)?.host).toBe("203.0.113.10");
+    await runtime.deleteThread("thread-1");
+    expect(box.calls.some((call) => call.method === "DELETE")).toBe(false);
+    await runtime.finishTurn({ threadId: "thread-2", cwd: box.cwd });
+    await runtime.deleteThread("thread-2");
+    expect(box.calls.some((call) => call.method === "DELETE")).toBe(true);
+  });
+
+  it("copies a busy workspace back before the turn finishes", async () => {
+    const box = harness();
+    const runtime = track(box.runtime);
+    await runtime.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
+    box.commands.length = 0;
+    await runtime.syncBusy();
+    const rsync = box.commands.find((entry) => entry.command === "rsync");
+    expect(rsync?.args.at(-2)).toContain(`:${box.cwd}/`);
+    expect(rsync?.args.at(-1)).toBe(`${box.cwd}/`);
+  });
+
   it("treats finishTurn as a no-op when the thread has no sandbox row", async () => {
     const box = harness();
     const runtime = track(box.runtime);
