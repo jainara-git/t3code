@@ -88,16 +88,31 @@ sandboxes explicitly in Boat. Starts and resumes count against [plan limits](htt
 The Pi is a normal T3 server. Boat runs in the background. The Mac uses the regular T3 app and
 connects to the Pi the same way it connects to any other T3 host.
 
-1. Run this repository's server on the Pi. The stock `t3` install does not include Boat.
-2. Install `ssh`, `ssh-keyscan`, `rsync`, and `ssh-keygen` on the Pi.
-3. Install `claude` and `codex` on the Pi and sign them in. T3 checks provider status on the Pi
-   even though the turn itself runs on the VM.
-4. Set `BOAT_API_KEY` and `BOAT_ENVIRONMENT=t3`. Leave `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`
-   unset so the VM uses the Boat subscriptions.
-5. Keep the Boat environment `t3` private: Safe for third parties off, GitHub and agent
-   credentials on.
-6. Start the server, pair the Mac app to the Pi, and send one thread. The folder should appear
-   on the VM, and the finished files should come back to the Pi.
+Run this repository's server. The stock `t3` install and `t3 update` install official T3 Code,
+which does not include Boat.
 
-Each thread's folder is copied to its VM and synced back. Idle VMs sleep. Deleting the thread
-deletes the VM.
+1. Install `git`, `openssh-client`, `rsync`, and Vite+. Clone this repository to `~/t3code`,
+   then run `vp i`, `vp run --filter @t3tools/web build`, and `node apps/server/scripts/cli.ts build`.
+2. Install `claude` and `codex` on the Pi and sign them in. T3 checks provider status on the Pi
+   even though the turn itself runs on the VM.
+3. Write `~/.t3/boat.env` mode `0600` with `BOAT_API_KEY` and `BOAT_ENVIRONMENT=t3`. Leave
+   `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` unset so the VM uses the Boat subscriptions.
+4. Keep the Boat environment `t3` private: Safe for third parties off, GitHub and agent
+   credentials on.
+5. Install the user services so the server starts at boot and updates from this fork:
+
+   ```sh
+   chmod +x ~/t3code/deploy/t3-boat-start.sh ~/t3code/deploy/t3-boat-update.sh
+   mkdir -p ~/.config/systemd/user
+   cp ~/t3code/deploy/t3-boat.service ~/t3code/deploy/t3-boat-update.service ~/t3code/deploy/t3-boat-update.timer ~/.config/systemd/user/
+   sudo loginctl enable-linger "$USER"
+   systemctl --user daemon-reload
+   systemctl --user enable --now t3-boat.service t3-boat-update.timer
+   ```
+
+6. Pair the Mac app with `node ~/t3code/apps/server/dist/bin.mjs pair`, then send one thread.
+   The folder should appear on the VM, and the finished files should come back to the Pi.
+
+The update timer fast-forwards `~/t3code` to this fork's `main`, rebuilds, and restarts the
+service. It does not install official T3 releases. Each thread's folder is copied to its VM and
+synced back. Idle VMs sleep. Deleting the thread deletes the VM.

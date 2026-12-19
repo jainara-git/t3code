@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for T3 Code Boat host updates
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

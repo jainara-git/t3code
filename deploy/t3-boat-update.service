@@ -1,0 +1,8 @@
+[Unit]
+Description=Update the T3 Code Boat host from this fork
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/t3code/deploy/t3-boat-update.sh
