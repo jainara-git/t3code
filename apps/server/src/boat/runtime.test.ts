@@ -159,6 +159,10 @@ describe("boat runtime", () => {
     expect(box.calls.some((call) => call.url.endsWith("/sshkey"))).toBe(true);
     expect(box.commands.some((entry) => entry.command === "ssh-keyscan")).toBe(true);
     expect(box.commands.some((entry) => entry.command === "rsync")).toBe(true);
+    const rsync = box.commands.find((entry) => entry.command === "rsync");
+    const remoteShell = rsync?.args[rsync.args.indexOf("-e") + 1] ?? "";
+    expect(remoteShell.startsWith("ssh ")).toBe(true);
+    expect(remoteShell).not.toContain("user@");
     expect(NodeFS.existsSync(NodePath.join(box.stateDir, "boat.sqlite"))).toBe(true);
     expect(NodeFS.existsSync(NodePath.join(box.stateDir, "statev2.sqlite"))).toBe(false);
   });
@@ -191,7 +195,9 @@ describe("boat runtime", () => {
     await runtime.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
     box.commands.length = 0;
     await runtime.finishTurn({ threadId: "thread-1", cwd: box.cwd });
-    const rsync = box.commands.find((entry) => entry.command === "rsync");
+    const rsync = box.commands.find(
+      (entry) => entry.command === "rsync" && entry.args.at(-1) === `${box.cwd}/`,
+    );
     expect(rsync?.args).toContain("-az");
     expect(rsync?.args).toContain("--delete");
     expect(rsync?.args.at(-2)).toContain(`:${box.cwd}/`);
@@ -320,9 +326,65 @@ describe("boat runtime", () => {
     await runtime.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
     box.commands.length = 0;
     await runtime.syncBusy();
-    const rsync = box.commands.find((entry) => entry.command === "rsync");
+    const rsync = box.commands.find(
+      (entry) => entry.command === "rsync" && entry.args.at(-1) === `${box.cwd}/`,
+    );
     expect(rsync?.args.at(-2)).toContain(`:${box.cwd}/`);
     expect(rsync?.args.at(-1)).toBe(`${box.cwd}/`);
+  });
+
+  it("pulls an interrupted workspace back before the next turn", async () => {
+    const box = harness();
+    const runtime = track(box.runtime);
+    await runtime.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
+    const resumed = track(
+      createBoatRuntime({
+        stateDir: box.stateDir,
+        fetch: async (url, init) => {
+          const path = url.replace("https://boat.dev/api/v1", "");
+          if ((init?.method ?? "GET") === "GET" && path.startsWith("/sandboxes/")) {
+            const id = decodeURIComponent(path.slice("/sandboxes/".length));
+            return new Response(JSON.stringify({ sandbox: { id, state: "ready" } }), {
+              status: 200,
+            });
+          }
+          if (init?.method === "POST" && path.endsWith("/sshkey")) {
+            return new Response(
+              JSON.stringify({
+                sshUser: "user",
+                machineIp: "203.0.113.10",
+                hostKey: "ssh-ed25519 AAAHOST",
+              }),
+              { status: 200 },
+            );
+          }
+          if (init?.method === "PATCH") {
+            return new Response(JSON.stringify({ sandbox: { id: "bx", state: "ready" } }), {
+              status: 200,
+            });
+          }
+          return new Response(JSON.stringify({ message: "unexpected" }), { status: 500 });
+        },
+        run: async (command, args) => {
+          box.commands.push({ command, args });
+          if (command === "ssh" && args.some((arg) => arg.includes("sudo test -d"))) {
+            return { code: 0, stdout: "dir\n", stderr: "" };
+          }
+          return { code: 0, stdout: "", stderr: "" };
+        },
+        sleep: async () => {},
+        env: { BOAT_API_KEY: "boat_test" },
+      }),
+    );
+    box.commands.length = 0;
+    await resumed.prepareTurn({ threadId: "thread-1", cwd: box.cwd, extraPaths: [] });
+    const workspaceSyncs = box.commands.filter(
+      (entry) =>
+        entry.command === "rsync" &&
+        (entry.args.at(-1) === `${box.cwd}/` || entry.args.at(-2) === `${box.cwd}/`),
+    );
+    expect(workspaceSyncs[0]?.args.at(-2)).toContain(`:${box.cwd}/`);
+    expect(workspaceSyncs[1]?.args.at(-1)).toContain(`:${box.cwd}/`);
   });
 
   it("treats finishTurn as a no-op when the thread has no sandbox row", async () => {

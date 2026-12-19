@@ -85,6 +85,19 @@ sandboxes explicitly in Boat. Starts and resumes count against [plan limits](htt
 
 ## Pi as a T3 host
 
-The Pi is a normal T3 server. Boat runs in the background. Enable Boat with `BOAT_API_KEY` and
-`BOAT_ENVIRONMENT`. On the Mac, open the regular T3 app and connect to the Pi as a normal T3
-host. Each thread's folder is copied to its VM and synced back.
+The Pi is a normal T3 server. Boat runs in the background. The Mac uses the regular T3 app and
+connects to the Pi the same way it connects to any other T3 host.
+
+1. Run this repository's server on the Pi. The stock `t3` install does not include Boat.
+2. Install `ssh`, `ssh-keyscan`, `rsync`, and `ssh-keygen` on the Pi.
+3. Install `claude` and `codex` on the Pi and sign them in. T3 checks provider status on the Pi
+   even though the turn itself runs on the VM.
+4. Set `BOAT_API_KEY` and `BOAT_ENVIRONMENT=t3`. Leave `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`
+   unset so the VM uses the Boat subscriptions.
+5. Keep the Boat environment `t3` private: Safe for third parties off, GitHub and agent
+   credentials on.
+6. Start the server, pair the Mac app to the Pi, and send one thread. The folder should appear
+   on the VM, and the finished files should come back to the Pi.
+
+Each thread's folder is copied to its VM and synced back. Idle VMs sleep. Deleting the thread
+deletes the VM.

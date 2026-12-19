@@ -550,6 +550,7 @@ export const spawnPiped = (
     command,
     args,
     typeof options.cwd === "string" ? options.cwd : undefined,
+    options.env,
   );
   const { env, ...spawnOptions } = options;
   const child = (sharedPool ??= new SpawnWorkerPool("win32")).spawn(
