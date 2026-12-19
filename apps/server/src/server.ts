@@ -25,6 +25,7 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
+import * as Schedule from "effect/Schedule";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -55,6 +56,7 @@ import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as AsarSafeFileSystem from "./AsarSafeFileSystem.ts";
+import { boatEnabled, configureBoatRuntime, sweepIdle } from "./boat/runtime.ts";
 import * as ProcessLauncher from "./process/ProcessLauncher.ts";
 import * as SpawnWorker from "./process/SpawnWorker.ts";
 import * as NodePtyAdapter from "./terminal/NodePtyAdapter.ts";
@@ -1455,6 +1457,19 @@ const layerMakeServer = Layer.unwrap(
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
       layerCloudDesiredLinkReconcile,
       HeapSnapshot.layer,
+      Layer.effectDiscard(
+        Effect.gen(function* () {
+          if (!boatEnabled()) return;
+          const config = yield* ServerConfig.ServerConfig;
+          configureBoatRuntime({ stateDir: config.stateDir, dbPath: config.dbPath });
+          yield* Effect.forkScoped(
+            Effect.promise(() => sweepIdle()).pipe(
+              Effect.catchCause((cause) => Effect.logWarning("Boat idle sweep failed", cause)),
+              Effect.repeat(Schedule.spaced("30 seconds")),
+            ),
+          );
+        }),
+      ),
     );
 
     return layerServerApplication.pipe(

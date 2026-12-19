@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { boatEnabled, finishTurn } from "../boat/runtime.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -108,6 +109,13 @@ export const layer: Layer.Layer<
           runId: input.runId,
           scopeId: input.scopeId,
           cause: "The persisted checkpoint capture target is incomplete or was discarded.",
+        });
+      }
+
+      if (boatEnabled()) {
+        yield* Effect.tryPromise({
+          try: () => finishTurn({ threadId: input.threadId, cwd: scope.cwd }),
+          catch: (cause) => new CheckpointCaptureExecutionError({ ...input, cause }),
         });
       }
 

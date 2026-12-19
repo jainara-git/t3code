@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import { wrapSpawner } from "../boat/spawn.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 
 /**
@@ -24,7 +25,7 @@ export class ProcessLauncher extends Context.Reference<{
 const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout?: Duration.Input) {
   const fallback = Context.make(
     ChildProcessSpawner.ChildProcessSpawner,
-    yield* ChildProcessSpawner.ChildProcessSpawner,
+    wrapSpawner(yield* ChildProcessSpawner.ChildProcessSpawner),
   ).pipe(Context.add(ProcessLauncher, { currentPid: Effect.undefined }));
   if ((yield* HostProcess.Platform) !== "linux") return fallback;
 
@@ -49,7 +50,7 @@ const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout?: Dura
       const proxy = Context.get(context, NodeChildProcessSpawner.ProxyProcess);
       return Context.make(
         ChildProcessSpawner.ChildProcessSpawner,
-        Context.get(context, ChildProcessSpawner.ChildProcessSpawner),
+        wrapSpawner(Context.get(context, ChildProcessSpawner.ChildProcessSpawner)),
       ).pipe(
         Context.add(ProcessLauncher, {
           currentPid: Effect.map(proxy.currentPid, Option.getOrUndefined),
