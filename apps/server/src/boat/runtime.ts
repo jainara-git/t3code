@@ -1,6 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Boat runtime state lives on disk beside the server state dir.
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
@@ -11,8 +10,6 @@ import {
   defaultBoatRunner,
   ensureBoatKey,
   ensureSandboxTools,
-  installSandboxCodexAuth,
-  PROVIDER_HOME_EXCLUDES,
   scanHostKey,
   startBoatTunnel,
   syncPathFromSandbox,
@@ -118,59 +115,6 @@ function withLock() {
       if (tails.get(threadId) === settled) tails.delete(threadId);
     });
     return current;
-  };
-}
-
-function expandHome(value: string, home: string) {
-  if (value === "~") return home;
-  if (value.startsWith("~/")) return NodePath.join(home, value.slice(2));
-  return value;
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function boatSessionPaths(
-  stateDir: string,
-  home = NodeOS.homedir(),
-  env: NodeJS.Dict<string> = process.env,
-) {
-  const claude = new Set<string>([NodePath.join(home, ".claude")]);
-  const codex = new Set<string>([NodePath.join(home, ".codex")]);
-  const claudeEnv = env.CLAUDE_CONFIG_DIR?.trim();
-  const codexEnv = env.CODEX_HOME?.trim();
-  if (claudeEnv) claude.add(NodePath.resolve(expandHome(claudeEnv, home)));
-  if (codexEnv) codex.add(NodePath.resolve(expandHome(codexEnv, home)));
-  const claudeJson = NodePath.join(home, ".claude.json");
-  try {
-    const settings = record(
-      JSON.parse(NodeFS.readFileSync(NodePath.join(stateDir, "settings.json"), "utf8")),
-    );
-    const instances = record(settings?.providerInstances);
-    for (const instance of Object.values(instances ?? {})) {
-      const config = record(record(instance)?.config);
-      const homePath = typeof config?.homePath === "string" ? config.homePath.trim() : "";
-      const shadowHomePath =
-        typeof config?.shadowHomePath === "string" ? config.shadowHomePath.trim() : "";
-      const driver = record(instance)?.driver;
-      if (homePath && driver === "claudeAgent") {
-        claude.add(NodePath.resolve(expandHome(homePath, home)));
-      }
-      if (driver === "codex") {
-        if (homePath) codex.add(NodePath.resolve(expandHome(homePath, home)));
-        if (shadowHomePath) codex.add(NodePath.resolve(expandHome(shadowHomePath, home)));
-      }
-    }
-  } catch {
-    // A missing or unreadable settings file still leaves the default provider homes.
-  }
-  return {
-    claude: [...claude],
-    codex: [...codex],
-    files: NodeFS.existsSync(claudeJson) ? [claudeJson] : [],
   };
 }
 
@@ -302,35 +246,6 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
     return session;
   }
 
-  function sessionPaths() {
-    return boatSessionPaths(options.stateDir, NodeOS.homedir(), env);
-  }
-
-  async function syncSessionsToSandbox(session: BoatSshSession, replace: boolean) {
-    const paths = sessionPaths();
-    for (const sessionPath of [...paths.claude, ...paths.codex, ...paths.files]) {
-      if (!NodeFS.existsSync(sessionPath)) {
-        if (sessionPath.endsWith(".claude.json")) continue;
-        NodeFS.mkdirSync(sessionPath, { recursive: true });
-      }
-      await syncPathToSandbox(run, session, sessionPath, {
-        replace,
-        excludes: PROVIDER_HOME_EXCLUDES,
-      });
-    }
-    await installSandboxCodexAuth(run, session, paths.codex);
-  }
-
-  async function syncSessionsFromSandbox(session: BoatSshSession) {
-    const paths = sessionPaths();
-    for (const sessionPath of [...paths.claude, ...paths.codex, ...paths.files]) {
-      await syncPathFromSandbox(run, session, sessionPath, {
-        optional: true,
-        excludes: PROVIDER_HOME_EXCLUDES,
-      });
-    }
-  }
-
   return {
     prepareTurn(input) {
       const cwd = NodePath.resolve(input.cwd);
@@ -357,14 +272,12 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
           const session = await connect(sandbox.id);
           if (recover && !workspaceBusy) {
             await syncPathFromSandbox(run, session, cwd, { optional: true });
-            await syncSessionsFromSandbox(session);
           }
           if (!workspaceBusy) await syncPathToSandbox(run, session, cwd);
           for (const extraPath of input.extraPaths) {
             if (!NodeFS.existsSync(extraPath)) NodeFS.mkdirSync(extraPath, { recursive: true });
             await syncPathToSandbox(run, session, extraPath, { replace: !workspaceBusy });
           }
-          if (!workspaceBusy) await syncSessionsToSandbox(session, true);
           await ensureTunnel(session);
           store.save(rowPatch(input.threadId, sandbox.id, cwd, true, session));
         } catch (error) {
@@ -385,7 +298,6 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
         const awake = await ensureAwake(client, sandbox, sleep);
         const session = await connect(awake.id);
         await syncPathFromSandbox(run, session, cwd);
-        await syncSessionsFromSandbox(session);
         store.save(rowPatch(input.threadId, awake.id, cwd, false, session));
       });
     },
@@ -436,7 +348,6 @@ export function createBoatRuntime(options: BoatRuntimeOptions): BoatRuntime {
             if (!READY.has(sandbox.state)) return;
             const session = await connect(sandboxId);
             await syncPathFromSandbox(run, session, cwd);
-            await syncSessionsFromSandbox(session);
             const lastExtend = extendedAt.get(sandboxId) ?? 0;
             if (now() - lastExtend >= EXTEND_MS) {
               await client.extend(sandboxId);
