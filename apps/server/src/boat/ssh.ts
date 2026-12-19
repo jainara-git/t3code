@@ -233,11 +233,34 @@ async function remotePathKind(run: BoatCommandRunner, session: BoatSshSession, r
   return result.stdout.trim();
 }
 
+/** Codex session stores and caches. Copying them blocks the first turn. Claude projects/ still sync so resume can find the transcript. */
+export const PROVIDER_HOME_EXCLUDES = [
+  "sessions/",
+  "archived_sessions/",
+  "logs/",
+  "log/",
+  "cache/",
+  "debug/",
+  "sqlite/",
+  "shell_snapshots/",
+  "shell-snapshots/",
+  "file-history/",
+  "worktrees/",
+  "statsig/",
+  "telemetry/",
+  "downloads/",
+  "paste-cache/",
+] as const;
+
+function rsyncExcludeArgs(excludes: readonly string[] | undefined) {
+  return (excludes ?? []).flatMap((pattern) => ["--exclude", pattern]);
+}
+
 export async function syncPathToSandbox(
   run: BoatCommandRunner,
   session: BoatSshSession,
   localPath: string,
-  options?: { readonly replace?: boolean },
+  options?: { readonly replace?: boolean; readonly excludes?: readonly string[] },
 ) {
   const stat = NodeFS.statSync(localPath);
   await runChecked(
@@ -263,6 +286,7 @@ export async function syncPathToSandbox(
     [
       "-az",
       ...(replace ? ["--delete"] : []),
+      ...rsyncExcludeArgs(options?.excludes),
       "--rsync-path",
       "sudo rsync",
       "-e",
@@ -325,7 +349,7 @@ export async function syncPathFromSandbox(
   run: BoatCommandRunner,
   session: BoatSshSession,
   localPath: string,
-  options?: { readonly optional?: boolean },
+  options?: { readonly optional?: boolean; readonly excludes?: readonly string[] },
 ) {
   const kind = await remotePathKind(run, session, localPath);
   if (kind === "missing") {
@@ -341,7 +365,17 @@ export async function syncPathFromSandbox(
   await runChecked(
     run,
     "rsync",
-    ["-az", "--delete", "--rsync-path", "sudo rsync", "-e", rsyncSsh(session), source, destination],
+    [
+      "-az",
+      "--delete",
+      ...rsyncExcludeArgs(options?.excludes),
+      "--rsync-path",
+      "sudo rsync",
+      "-e",
+      rsyncSsh(session),
+      source,
+      destination,
+    ],
     `Could not sync ${localPath} from the Boat sandbox`,
   );
 }
